@@ -19,6 +19,11 @@ const bridge = require('./lib/bridge');
 const connect = require('./lib/connect');
 const school = require('./lib/school');
 const studylog = require('./lib/studylog');
+const shared = require('./lib/shared');
+shared.init(async () => {
+  const { data } = await checkmate.client().auth.getSession();
+  return data.session ? data.session.access_token : null;
+});
 const remote = require('./lib/remote');
 const REMOTE_URL = 'https://ai-biseo-mocha.vercel.app/mcp';
 
@@ -562,6 +567,7 @@ ipcMain.handle('login', async (_e, { email, password }) => {
   pushSettings();
   say(summary({ title: '로그인 완료! 🎉', tone: 'happy' }), 14);
   startRemote();
+  shared.refresh().then(pushSettings);
   return { ok: true };
 });
 
@@ -569,6 +575,7 @@ async function logout() {
   await remote.stop();
   await checkmate.signOut();
   today = null;
+  await shared.refresh();
   pushSettings();
   say({ title: '로그아웃했어', sub: '다시 로그인하면 또 알려줄게', tone: 'info', icon: '👋' }, 5);
 }
@@ -640,6 +647,8 @@ function toggleSettings() {
     w.webContents.send('settings:update', await settingsState());
     w.webContents.send('panel:reveal');
     if (!w.isDestroyed() && settingsWin === w) w.show();
+    // 공용 Haiku 신청 상태는 서버에 있어서, 열 때마다 새로 받아 온다 (승인됐는지 바로 보이게)
+    shared.refresh().then(pushSettings);
   });
 }
 
@@ -2024,7 +2033,7 @@ async function tickGuard() {
 // ---------- AI (제미나이 / Claude) ----------
 function aiConfig() {
   const c = loadConfig().ai || {};
-  return { provider: c.provider === 'claude' ? 'claude' : 'gemini', claudeModel: c.claudeModel };
+  return { provider: ['claude', 'shared'].includes(c.provider) ? c.provider : 'gemini', claudeModel: c.claudeModel };
 }
 
 function charName() {
@@ -2035,7 +2044,13 @@ function charName() {
 
 const askHistory = []; // { role: 'user' | 'model', text }
 
+// 공용 Haiku 인데 아직 승인 상태를 모르면 (막 켰을 때) 서버에 먼저 물어본다
+async function sharedReady() {
+  if (aiConfig().provider === 'shared' && !shared.hasKey()) await shared.refresh();
+}
+
 async function askAI(question) {
+  await sharedReady();
   const st = ai.status(aiConfig());
   if (!st.ready) return null;
   if (recentShot()) {
@@ -2048,7 +2063,7 @@ async function askAI(question) {
     askHistory.push({ role: 'user', text: question }, { role: 'model', text: r.text });
     if (askHistory.length > 16) askHistory.splice(0, askHistory.length - 16);
     react('happy');
-    const who = st.provider === 'claude' ? 'Claude' : '제미나이';
+    const who = ai.whoOf(st.provider);
     return {
       text: r.text,
       sub: `${who}가 도와줬어`,
@@ -2085,6 +2100,7 @@ async function screenAnswer(req) {
   const kind = ['full', 'window', 'region'].includes(req && req.kind) ? req.kind : text ? screenshot.detectKind(text) : 'full';
   const mode = screenshot.MODES[modeId];
   const question = text || mode.ask;
+  await sharedReady();
   const st = ai.status(aiConfig());
   if (!st.ready) {
     return {
@@ -2125,7 +2141,7 @@ async function askAboutShot(question, mode, followUp, st = ai.status(aiConfig())
     askHistory.push({ role: 'user', text: `(화면 사진을 보여 주며 · ${mode.label}) ${question}` }, { role: 'model', text: r.text });
     if (askHistory.length > 16) askHistory.splice(0, askHistory.length - 16);
     react('happy');
-    const who = st.provider === 'claude' ? 'Claude' : '제미나이';
+    const who = ai.whoOf(st.provider);
     const how = { '전체 화면': '🖥️', '맨 앞 창만': '🪟', '사용자가 직접 고른 영역': '✂️' };
     const icon = Object.entries(how).find(([k]) => s.info.includes(k));
     const zoomNote = r.zooms ? ` · 🔎 ${r.zooms}번 확대해서 봤어` : '';
@@ -2433,6 +2449,22 @@ ipcMain.on('ai:set', (_e, patch) => {
   if (patch.claudeModel) next.claudeModel = String(patch.claudeModel);
   saveConfig({ ai: next });
   pushSettings();
+  if (next.provider === 'shared') shared.refresh().then(pushSettings);
+});
+// 공용 Haiku: 신청·취소·(관리자) 목록·승인
+ipcMain.handle('ai:shared', async (_e, { op, userId, status } = {}) => {
+  try {
+    if (op === 'refresh') await shared.refresh();
+    else if (op === 'request') await shared.request();
+    else if (op === 'cancel') await shared.cancel();
+    else if (op === 'list') return { ok: true, list: await shared.list() };
+    else if (op === 'decide') return { ok: true, list: await shared.decide(String(userId || ''), String(status || '')) };
+    else return { ok: false, message: '알 수 없는 요청이야.' };
+    pushSettings();
+    return { ok: true, state: shared.view() };
+  } catch (e) {
+    return { ok: false, message: e.message };
+  }
 });
 // 화면에서 찾은 할 일을 체크메이트에 넣기 (사용자가 고른 것만)
 // 마감일이 있으면 그날 할 일로 넣고, 하루 전 저녁 8시에 미리 알림 (마감이 오늘이면 시각 1시간 전, 없으면 알림 없음)
@@ -3809,6 +3841,7 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(() => {
+    setTimeout(() => shared.refresh().catch(() => {}), 6000); // 공용 Haiku 승인 상태
     const cfg0 = loadConfig();
     log(
       '켜짐',

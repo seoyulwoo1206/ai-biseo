@@ -966,3 +966,92 @@ footer {
   background: #d9dce6;
   border-radius: 2px;
 }
+
+/* 공용 Haiku: 신청 버튼 · 관리자 칸 */
+.ai-shared {
+  justify-content: flex-start;
+  gap: 8px;
+}
+
+.ai-shared.off,
+.ai-admin.off,
+.ai-admin-list.off {
+  display: none;
+}
+
+.ai-shared .primary.small {
+  flex: none;
+  padding: 6px 14px;
+}
+
+.ai-admin {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 12px;
+  background: #f7f8fc;
+}
+
+.ai-admin-head > span {
+  font-size: 12px;
+  font-weight: 700;
+  color: #3a3d4d;
+}
+
+.ai-admin-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.ai-admin-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 8px;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.ai-admin-email {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--text);
+}
+
+.ai-admin-st {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--chip);
+  color: var(--sub);
+}
+
+.ai-admin-st.approved {
+  background: #e6f6f0;
+  color: var(--ok);
+}
+
+.ai-admin-st.denied {
+  background: #fdecef;
+  color: var(--bad);
+}
+
+.ai-admin-btns {
+  grid-column: 1 / -1;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.ai-admin-btns .primary.small {
+  flex: none;
+  padding: 5px 12px;
+}

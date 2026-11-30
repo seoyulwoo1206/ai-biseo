@@ -9,6 +9,7 @@ import weather from '../../lib/weather.js';
 import growth from '../../lib/growth.js';
 import wiki from '../../lib/wiki.js';
 import school from '../../lib/school.js';
+import shared from '../../lib/shared.js';
 
 /* global CHECKMATE_URL, CHECKMATE_KEY */
 
@@ -373,10 +374,18 @@ const claude = {
   },
 };
 
+// 공용 Haiku: 관리자가 승인하면 키 없이 서버를 거쳐 Haiku 로 (lib/shared.js, PC 와 같은 것)
+shared.init(async () => {
+  const { data } = await client().auth.getSession();
+  return data.session ? data.session.access_token : null;
+});
+
 const PROVIDERS = {
   gemini: { name: '제미나이', keyUrl: 'https://aistudio.google.com/apikey', mod: gemini },
   claude: { name: 'Claude', keyUrl: 'https://console.anthropic.com/settings/keys', mod: claude },
+  shared: { name: '공용 Haiku', keyUrl: null, mod: shared },
 };
+const whoOf = (provider) => (provider === 'claude' ? 'Claude' : provider === 'shared' ? 'Haiku' : '제미나이');
 
 function systemPrompt(charName) {
   const d = new Date();
@@ -1304,7 +1313,7 @@ export function createAIBackend(host) {
   // ---------- AI ----------
   function aiConfig() {
     const c = loadConfig().ai || {};
-    return { provider: c.provider === 'claude' ? 'claude' : 'gemini', claudeModel: c.claudeModel };
+    return { provider: ['claude', 'shared'].includes(c.provider) ? c.provider : 'gemini', claudeModel: c.claudeModel };
   }
   function aiStatus() {
     const cfg = aiConfig();
@@ -1315,9 +1324,11 @@ export function createAIBackend(host) {
       claudeModels: claude.MODELS,
       claudeModel: cfg.claudeModel || claude.DEFAULT_MODEL,
       geminiModel: gemini.currentModel(),
+      shared: shared.view(),
     };
   }
   async function askAI(question) {
+    if (aiConfig().provider === 'shared' && !shared.hasKey()) await shared.refresh();
     const st = aiStatus();
     if (!st.ready) return null;
     try {
@@ -1325,13 +1336,14 @@ export function createAIBackend(host) {
       const cfg = aiConfig();
       const opts = { history: askHistory, system: systemPrompt(charName()) };
       if (cfg.provider === 'claude') opts.model = cfg.claudeModel || claude.DEFAULT_MODEL;
-      const r = await PROVIDERS[cfg.provider].mod.ask(question, opts);
+      let r = await PROVIDERS[cfg.provider].mod.ask(question, opts);
+      if (cfg.provider === 'shared') r = { ...r, text: tidy(r.text) };
       askHistory.push({ role: 'user', text: question }, { role: 'model', text: r.text });
       if (askHistory.length > 16) askHistory.splice(0, askHistory.length - 16);
       react('happy');
       return {
         text: r.text,
-        sub: `${st.provider === 'claude' ? 'Claude' : '제미나이'}가 도와줬어`,
+        sub: `${whoOf(st.provider)}가 도와줬어`,
         buttons: (r.sources || []).map((src) => ({ label: src.title, action: 'link', url: src.url })),
         ai: true,
       };
@@ -1590,6 +1602,7 @@ export function createAIBackend(host) {
     }
     closeSheet('login');
     await refresh();
+    await shared.refresh();
     pushSettings();
     say(summary({ title: '로그인 완료! 🎉', tone: 'happy' }), 14);
     return { ok: true };
@@ -1597,6 +1610,7 @@ export function createAIBackend(host) {
   async function logout() {
     await checkmate.signOut();
     today = null;
+    await shared.refresh();
     pushSettings();
     say({ title: '로그아웃했어', sub: '다시 로그인하면 또 알려줄게', tone: 'info', icon: '👋' }, 5);
   }
@@ -1640,7 +1654,25 @@ export function createAIBackend(host) {
         ...voiceApi,
       },
       settings: {
-        get: () => settingsState(),
+        get: () => {
+          // 공용 Haiku 승인 상태는 서버에 있어서, 설정을 열 때마다 새로 받아 온다
+          shared.refresh().then(pushSettings);
+          return settingsState();
+        },
+        aiShared: async (op, arg = {}) => {
+          try {
+            if (op === 'refresh') await shared.refresh();
+            else if (op === 'request') await shared.request();
+            else if (op === 'cancel') await shared.cancel();
+            else if (op === 'list') return { ok: true, list: await shared.list() };
+            else if (op === 'decide') return { ok: true, list: await shared.decide(String(arg.userId || ''), String(arg.status || '')) };
+            else return { ok: false, message: '알 수 없는 요청이야.' };
+            pushSettings();
+            return { ok: true, state: shared.view() };
+          } catch (e) {
+            return { ok: false, message: e.message };
+          }
+        },
         onUpdate: (fn) => on('settings:update', fn),
         setCharacter: chooseCharacter,
         setAccessory: (id) => {
@@ -1698,10 +1730,11 @@ export function createAIBackend(host) {
           if (patch.claudeModel) next.claudeModel = String(patch.claudeModel);
           saveConfig({ ai: next });
           pushSettings();
+          if (next.provider === 'shared') shared.refresh().then(pushSettings);
         },
         aiKeyPage: (provider) => {
           const P = PROVIDERS[provider];
-          if (P) openUrl(P.keyUrl);
+          if (P && P.keyUrl) openUrl(P.keyUrl);
         },
         placeSearch: async (name) => {
           try {

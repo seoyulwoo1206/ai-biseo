@@ -103,6 +103,18 @@ fs.cpSync(R('mobile', 'server', 'api'), path.join(OUT, 'api'), { recursive: true
   const cm = JSON.parse(fs.readFileSync(R('checkmate.config.json'), 'utf8'));
   fs.writeFileSync(path.join(OUT, 'api', '_sb.json'), JSON.stringify({ url: cm.url, key: cm.key }));
 }
+// 공용 Haiku(/api/ai)는 Anthropic SDK 가 필요해서 SDK 까지 한 파일로 묶는다 (_lib.js 는 그대로 옆 파일을 쓴다)
+await build({
+  entryPoints: [R('mobile', 'server', 'api', 'ai.js')],
+  bundle: true,
+  platform: 'node',
+  format: 'cjs',
+  target: 'node22',
+  external: ['./_lib'],
+  outfile: path.join(OUT, 'api', 'ai.js'),
+  allowOverwrite: true,
+  logLevel: 'warning',
+});
 fs.writeFileSync(path.join(OUT, 'package.json'), JSON.stringify({ private: true, engines: { node: '22.x' } }, null, 2));
 
 // 아이폰 웹앱을 Vercel 에 올릴 때: 오프라인 파일(sw.js)은 늘 새로 받게
@@ -121,7 +133,7 @@ fs.writeFileSync(
         { source: '/token', destination: '/api/oauth?step=token' },
         { source: '/mcp', destination: '/api/mcp' },
       ],
-      functions: { 'api/*.js': { maxDuration: 15 } },
+      functions: { 'api/*.js': { maxDuration: 60 } }, // 공용 Haiku 가 검색까지 하면 15초를 넘을 수 있다
       headers: [
         { source: '/sw.js', headers: [{ key: 'Cache-Control', value: 'no-cache' }] },
         { source: '/(.*)', headers: [{ key: 'X-Content-Type-Options', value: 'nosniff' }] },

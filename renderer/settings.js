@@ -224,7 +224,10 @@ function renderAI(a) {
   $('aiProvider').replaceChildren(
     ...a.providers.map((p) => {
       const b = document.createElement('button');
-      b.textContent = `${p.name}${p.id === 'gemini' ? ' (무료)' : ' (유료)'}${p.hasKey ? ' ✓' : ''}`;
+      // 칸이 좁아서 셋일 땐 (무료)·(유료)는 빼고 마우스를 올리면 보이게
+      const tag = { gemini: '무료', claude: '유료', shared: '관리자 승인' }[p.id] || '';
+      b.textContent = `${p.name}${a.providers.length < 3 && tag ? ` (${tag})` : ''}${p.hasKey ? ' ✓' : ''}`;
+      b.title = tag;
       if (p.id === a.provider) b.className = 'on';
       b.addEventListener('click', () => {
         $('aiMsg').textContent = '';
@@ -233,6 +236,15 @@ function renderAI(a) {
       return b;
     }),
   );
+  const isShared = a.provider === 'shared';
+  $('aiForm').style.display = isShared ? 'none' : '';
+  $('aiLinks').style.display = isShared ? 'none' : '';
+  renderShared(a);
+  renderAdmin(a);
+  if (isShared) {
+    $('claudeModels').style.display = 'none';
+    return;
+  }
   const name = a.provider === 'claude' ? 'Claude' : '제미나이';
   if (a.ready) {
     const model = a.provider === 'claude' ? (a.claudeModels.find((m) => m.id === a.claudeModel) || {}).name : a.geminiModel;
@@ -263,6 +275,131 @@ function renderAI(a) {
       }),
     );
   }
+}
+
+// ---------- 공용 Haiku: 신청 · (관리자) 승인 ----------
+async function sharedOp(op, arg) {
+  $('aiMsg').className = 'ai-msg';
+  $('aiMsg').textContent = '';
+  const r = await api.settings.aiShared(op, arg);
+  if (!r.ok) {
+    $('aiMsg').className = 'ai-msg err';
+    $('aiMsg').textContent = r.message;
+  }
+  return r;
+}
+
+function renderShared(a) {
+  const box = $('aiShared');
+  const sh = a.shared || {};
+  box.classList.toggle('off', a.provider !== 'shared');
+  if (a.provider !== 'shared') return;
+  const btn = (text, cls, fn) => {
+    const b = el('button', cls, text);
+    b.type = 'button';
+    b.addEventListener('click', fn);
+    return b;
+  };
+  let text = '';
+  let ok = false;
+  const buttons = [];
+  if (!sh.loggedIn && sh.status !== 'unknown') {
+    text = '체크메이트에 로그인하면 신청할 수 있어. 관리자가 승인하면 키 없이 Claude Haiku 로 물어봐.';
+    buttons.push(btn('로그인', 'ghost small', () => api.settings.login()));
+  } else if (sh.status === 'unknown') {
+    text = sh.error ? `신청 상태를 못 받아 왔어: ${sh.error}` : '신청 상태 확인하는 중…';
+    buttons.push(btn('다시 확인', 'ghost small', () => sharedOp('refresh')));
+  } else if (sh.admin || sh.status === 'approved') {
+    ok = true;
+    text = sh.admin ? '✅ 공용 Haiku 쓸 수 있어 · 관리자' : '✅ 공용 Haiku 쓸 수 있어 · 승인됨';
+    if (!sh.ready) {
+      ok = false;
+      text = '승인은 됐는데, 관리자가 아직 서버에 Claude 키를 안 넣었어.';
+    }
+  } else if (sh.status === 'pending') {
+    text = '⏳ 신청했어! 관리자가 승인하면 바로 쓸 수 있어.';
+    buttons.push(btn('신청 취소', 'link muted', () => sharedOp('cancel')));
+  } else if (sh.status === 'denied') {
+    text = '관리자가 이번엔 승인하지 않았어.';
+    buttons.push(btn('다시 신청', 'ghost small', () => sharedOp('request')));
+  } else {
+    text = '관리자가 승인하면 키 없이 Claude Haiku 로 물어볼 수 있어. 요금은 관리자가 내.';
+    buttons.push(
+      btn('신청하기', 'primary small', async (e) => {
+        e.target.disabled = true;
+        const r = await sharedOp('request');
+        e.target.disabled = false;
+        if (r.ok) {
+          $('aiMsg').className = 'ai-msg ok';
+          $('aiMsg').textContent = '신청했어! 승인되면 여기서 바로 보여 🎉';
+        }
+      }),
+    );
+  }
+  $('aiStatus').textContent = text;
+  $('aiStatus').className = 'ai-status' + (ok ? ' ok' : '');
+  box.replaceChildren(...buttons);
+  box.classList.toggle('off', !buttons.length);
+}
+
+// 관리자에게만: 신청 목록과 승인·거절 버튼
+let adminOpen = false;
+function renderAdmin(a) {
+  const box = $('aiAdmin');
+  const isAdmin = !!(a.shared && a.shared.admin);
+  box.classList.toggle('off', !isAdmin);
+  if (!isAdmin || box.dataset.ready) return;
+  box.dataset.ready = '1';
+  const head = el('div', 'row between ai-admin-head');
+  head.append(el('span', '', '👑 공용 Haiku 신청 관리'));
+  const toggle = el('button', 'ghost small', '열기');
+  toggle.type = 'button';
+  const list = el('div', 'ai-admin-list off');
+  head.append(toggle);
+  box.replaceChildren(head, list);
+  const STATUS = { pending: '기다림', approved: '승인됨', denied: '거절함' };
+  const draw = (rows) => {
+    if (!rows.length) {
+      list.replaceChildren(el('div', 'hint', '아직 신청한 사람이 없어'));
+      return;
+    }
+    list.replaceChildren(
+      ...rows.map((r) => {
+        const line = el('div', 'ai-admin-row');
+        const who = el('span', 'ai-admin-email', r.email || '(이메일 없음)');
+        who.title = r.email || '';
+        line.append(who, el('span', `ai-admin-st ${r.status}`, STATUS[r.status] || r.status));
+        const act = (text, status, cls = 'ghost small') => {
+          const b = el('button', cls, text);
+          b.type = 'button';
+          b.addEventListener('click', async () => {
+            b.disabled = true;
+            const res = await sharedOp('decide', { userId: r.user_id, status });
+            if (res.ok) draw(res.list);
+            else b.disabled = false;
+          });
+          return b;
+        };
+        const btns = el('div', 'row ai-admin-btns');
+        if (r.status !== 'approved') btns.append(act('승인', 'approved', 'primary small'));
+        if (r.status === 'pending') btns.append(act('거절', 'denied'));
+        if (r.status === 'approved') btns.append(act('끊기', 'denied'));
+        if (r.status === 'denied') btns.append(act('지우기', 'remove', 'link muted'));
+        line.append(btns);
+        return line;
+      }),
+    );
+  };
+  toggle.addEventListener('click', async () => {
+    adminOpen = !adminOpen;
+    list.classList.toggle('off', !adminOpen);
+    toggle.textContent = adminOpen ? '닫기' : '열기';
+    if (!adminOpen) return;
+    list.replaceChildren(el('div', 'hint', '불러오는 중…'));
+    const r = await sharedOp('list');
+    if (r.ok) draw(r.list);
+    else list.replaceChildren(el('div', 'hint', r.message));
+  });
 }
 
 $('aiForm').addEventListener('submit', async (e) => {

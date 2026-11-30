@@ -43,7 +43,7 @@ function baseUrl(req) {
   return `${proto}://${host}`;
 }
 
-async function readBody(req) {
+async function readBody(req, maxBytes = 256 * 1024) {
   if (req.body !== undefined && req.body !== null && typeof req.body !== 'string' && !Buffer.isBuffer(req.body)) return req.body;
   let text = typeof req.body === 'string' ? req.body : Buffer.isBuffer(req.body) ? req.body.toString('utf8') : '';
   if (!text) {
@@ -52,7 +52,7 @@ async function readBody(req) {
       req.setEncoding('utf8');
       req.on('data', (c) => {
         s += c;
-        if (s.length > 256 * 1024) reject(new Error('too large'));
+        if (s.length > maxBytes) reject(new Error('too large'));
       });
       req.on('end', () => resolve(s));
       req.on('error', reject);

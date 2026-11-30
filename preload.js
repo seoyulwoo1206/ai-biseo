@@ -71,6 +71,7 @@ contextBridge.exposeInMainWorld('assistant', {
     brief: () => ipcRenderer.send('settings:brief'),
     aiClearKey: (provider) => ipcRenderer.send('ai:clear-key', provider),
     aiSet: (patch) => ipcRenderer.send('ai:set', patch),
+    aiShared: (op, arg = {}) => ipcRenderer.invoke('ai:shared', { op, ...arg }),
     aiKeyPage: (provider) => ipcRenderer.send('ai:key-page', provider),
     importImage: () => ipcRenderer.send('settings:import'),
     openFolder: () => ipcRenderer.send('settings:folder'),
