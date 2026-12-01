@@ -2127,7 +2127,7 @@ function agentContext() {
   return L.join('\n');
 }
 
-const DELETE_WORDS = /지워|지우|삭제|없애|제거|빼\s*줘|빼\s*주|취소/;
+const DELETE_WORDS = agent.DELETE_WORDS;
 
 // AI 가 부른 도구 실행. said = 사용자가 이번에 한 말, acted = 한 일을 모아 대답 아래에 보여 준다
 async function agentTool(name, input, said, acted) {
@@ -2258,20 +2258,7 @@ function agentFor(question, acted) {
   return { tools: agent.TOOLS, guide: agent.GUIDE, context: agentContext(), runTool: (name, input) => agentTool(name, input, question, acted) };
 }
 
-// 패턴으로 바로 해도 틀릴 일이 없는 짧고 분명한 말만 빠른 길로 (나머지는 AI 가 알아듣고 직접 한다)
-const FAST_TYPES = new Set(['empty', 'time', 'date', 'calc', 'hello', 'love', 'dance', 'thanks', 'help', 'me', 'brief', 'screen', 'search', 'timer-stop', 'study-report']);
-function fastPath(r, input) {
-  if (FAST_TYPES.has(r.type)) return true;
-  const s = String(input).trim();
-  if (r.type === 'open') return s.length <= 16;
-  if (r.type === 'timer') return /^\d+\s*(초|분|시간)\s*(짜리\s*)?타이머/.test(s) && s.length <= 16;
-  if (r.type === 'focus') return /^(\d+\s*분\s*)?(집중|뽀모도로)(\s*(시작|하자|할래|모드|해\s*줘|켜\s*줘))?[!.~]*$/.test(s);
-  if (r.type === 'today') return /^(오늘\s*)?(할\s*일|일정)\s*(뭐야|뭐\s*있어|알려\s*줘|보여\s*줘)?\??$/.test(s);
-  if (r.type === 'meal') return s.length <= 14 && !/추천|먹을까|먹지|어때/.test(s);
-  if (r.type === 'timetable') return s.length <= 14 && !/준비물|정리|계획|어때/.test(s);
-  if (r.type === 'weather') return s.length <= 12 && !/입을까|옷|할까|갈까/.test(s);
-  return false;
-}
+const fastPath = agent.fastPath; // 짧고 분명한 말만 패턴으로 바로 (lib/agent.js)
 
 // 공용 Haiku 인데 아직 승인 상태를 모르면 (막 켰을 때) 서버에 먼저 물어본다
 async function sharedReady() {
