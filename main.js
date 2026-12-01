@@ -116,7 +116,64 @@ function saveConfig(patch) {
 function say(msg, seconds = 8) {
   if (!win || win.isDestroyed()) return;
   const card = typeof msg === 'string' ? { title: msg } : msg;
+  if (card.tone === 'alert' && isResting()) {
+    if (rest.locked || rest.asleep) rest.missed.push(card.title || '알림');
+    else wakeFromRest('알림'); // 자리 비움(화면은 켜져 있음)이면 바로 다시 나와서 알려 준다
+  }
   win.webContents.send('say', { card, seconds });
+}
+
+// ---------- 쉬기 (배터리 아끼기) ----------
+// 화면 잠금 · 절전 · 10분 넘게 아무것도 안 만지면 캐릭터 창을 숨긴다.
+// 창이 숨으면 3D 그리기와 커서 따라가기가 아예 멈춘다 (알람·일정 시계는 계속 돈다).
+// 돌아오면(잠금 풀기 · 절전에서 깸 · 마우스나 키보드를 만짐) 다시 나타나고, 그사이 온 알림을 모아서 보여 준다.
+const REST_IDLE_SEC = 10 * 60;
+const rest = { locked: false, asleep: false, idle: false, hid: false, missed: [] };
+const isResting = () => rest.locked || rest.asleep || rest.idle;
+let idleSeconds = () => powerMonitor.getSystemIdleTime(); // 시험에서 바꿔 끼운다
+
+function applyRest(why) {
+  if (!win || win.isDestroyed()) return;
+  if (isResting()) {
+    if (rest.hid || !win.isVisible()) return;
+    rest.hid = true;
+    win.hide();
+    log('쉬기 시작', why);
+    return;
+  }
+  if (!rest.hid) return;
+  rest.hid = false;
+  win.showInactive();
+  win.setAlwaysOnTop(true, 'screen-saver');
+  log('쉬기 끝', why);
+  if (rest.missed.length) {
+    const list = rest.missed.splice(0);
+    say({ title: `자리 비운 동안 알림 ${list.length}개 왔어 🔔`, sub: list.slice(0, 3).join(' · ') + (list.length > 3 ? ` 외 ${list.length - 3}개` : ''), icon: '🔔', tone: 'info' }, 20);
+  }
+}
+
+function wakeFromRest(why) {
+  rest.idle = false;
+  applyRest(why);
+}
+
+// 자리 비움 확인: 쉬는 중엔 2초마다(돌아오면 바로 나오게), 아니면 30초마다
+let restCheckAt = 0;
+function tickRest() {
+  const now = Date.now();
+  if (!rest.idle && now < restCheckAt) return;
+  restCheckAt = now + 30 * 1000;
+  const idle = idleSeconds();
+  if (rest.idle) {
+    if (idle < 3) wakeFromRest('돌아옴');
+    return;
+  }
+  // 타이머·집중이 도는 중이거나 말풍선을 쓰는 창이 열려 있으면 쉬지 않는다
+  const busy = !!timer || (settingsWin && !settingsWin.isDestroyed() && settingsWin.isVisible()) || (askWin && !askWin.isDestroyed() && askWin.isVisible());
+  if (idle >= REST_IDLE_SEC && !busy) {
+    rest.idle = true;
+    applyRest(`${Math.round(idle / 60)}분 자리 비움`);
+  }
 }
 
 // ---------- 캐릭터 ----------
@@ -2782,6 +2839,68 @@ async function studySelfTest(wait) {
 }
 
 // 학교 시험: 공개된 학교(서울 가락고 1학년 1반)로 진짜 나이스를 불러 본다 (임시 설정에서만)
+// 쉬기 시험: 잠금·자리 비움·절전을 흉내 내서 창이 숨고 그리기가 멈추는지, 돌아오면 다시 나오고 알림을 모아 보여 주는지
+async function restSelfTest(wait) {
+  const js = (c) => win.webContents.executeJavaScript(c);
+  const draws = async (ms) => {
+    const a = await js('window.__draws || 0');
+    await wait(ms);
+    return (await js('window.__draws || 0')) - a;
+  };
+  const cpu = async (ms) => {
+    const sum = () => app.getAppMetrics().reduce((t, m) => t + m.cpu.cumulativeCPUUsage, 0);
+    const a = sum();
+    await wait(ms);
+    return Math.round(((sum() - a) / (ms / 1000)) * 1000) / 10; // 코어 하나 = 100%
+  };
+  await wait(3000);
+  console.log('SELFTEST rest normal:', { visible: win.isVisible(), draws2s: await draws(2000), cpu: (await cpu(4000)) + '%' });
+  powerMonitor.emit('lock-screen');
+  await wait(800);
+  console.log('SELFTEST rest locked:', { visible: win.isVisible(), page: await js('document.visibilityState'), draws2s: await draws(2000), cpu: (await cpu(4000)) + '%' });
+  say({ title: '5분 뒤에 수학 학원!', tone: 'alert', icon: '📅' }, 10);
+  say({ title: '알람 시간이야!', tone: 'alert', icon: '⏰' }, 10);
+  console.log('SELFTEST rest missed while locked:', JSON.stringify(rest.missed), '| still hidden:', !win.isVisible());
+  let lastCard = null;
+  const orig = win.webContents.send.bind(win.webContents);
+  win.webContents.send = (ch, data) => {
+    if (ch === 'say') lastCard = data.card.title + ' / ' + data.card.sub;
+    return orig(ch, data);
+  };
+  powerMonitor.emit('unlock-screen');
+  await wait(1500);
+  console.log('SELFTEST rest unlocked:', { visible: win.isVisible(), page: await js('document.visibilityState'), draws2s: await draws(2000), card: lastCard });
+  // 자리 비움: 10분 넘게 안 만진 척
+  let fakeIdle = REST_IDLE_SEC + 5;
+  idleSeconds = () => fakeIdle;
+  restCheckAt = 0;
+  tickRest();
+  await wait(500);
+  console.log('SELFTEST rest idle → hidden:', !win.isVisible());
+  fakeIdle = 1; // 마우스를 움직임
+  tickRest();
+  await wait(500);
+  console.log('SELFTEST rest back → visible:', win.isVisible());
+  // 자리 비움 중에 알림이 오면 바로 다시 나온다
+  fakeIdle = REST_IDLE_SEC + 5;
+  restCheckAt = 0;
+  tickRest();
+  await wait(300);
+  const hidden = !win.isVisible();
+  say({ title: '물 마실 시간', tone: 'alert' }, 5);
+  await wait(300);
+  console.log('SELFTEST rest idle + alert:', { wasHidden: hidden, visibleNow: win.isVisible() });
+  // 절전
+  powerMonitor.emit('suspend');
+  await wait(300);
+  const sleepHidden = !win.isVisible();
+  powerMonitor.emit('resume');
+  await wait(500);
+  console.log('SELFTEST rest suspend/resume:', { hiddenInSleep: sleepHidden, visibleAfter: win.isVisible() });
+  win.webContents.send = orig;
+  idleSeconds = () => powerMonitor.getSystemIdleTime();
+}
+
 // 던지기 시험: 실제로 끌어 놓은 것처럼 위치 기록 → 놓기 → 날아간 거리·튕김·화면 안에 남는지
 async function flingSelfTest(wait) {
   const events = [];
@@ -3072,6 +3191,12 @@ function selfTest() {
     // AI_REMOTETEST=1 : 원격 연결(PC 쪽)만 시험하고 끝낸다
     if (process.env.AI_REMOTETEST) {
       await remoteSelfTest(wait).catch((e) => console.log('SELFTEST remote crashed:', e.stack));
+      app.quit();
+      return;
+    }
+    // AI_RESTTEST=1 : 쉬기(잠금·절전·자리 비움에 숨기)만 시험하고 끝낸다
+    if (process.env.AI_RESTTEST) {
+      await restSelfTest(wait).catch((e) => console.log('SELFTEST rest crashed:', e.stack));
       app.quit();
       return;
     }
@@ -3853,10 +3978,27 @@ if (!app.requestSingleInstanceLock()) {
       `claude=${keys.status('claude')}`,
       `gemini=${keys.status('gemini')}`,
     );
-    powerMonitor.on('suspend', () => log('절전 들어감'));
+    powerMonitor.on('suspend', () => {
+      log('절전 들어감');
+      rest.asleep = true;
+      applyRest('절전');
+      remote.stop(true).catch(() => {}); // 절전 중엔 원격 연결도 쉰다 (깨면 다시 붙는다)
+    });
     powerMonitor.on('resume', () => {
       log('절전에서 깸', `claude=${keys.status('claude')}`);
+      rest.asleep = false;
+      rest.idle = false;
+      applyRest('절전에서 깸');
       setTimeout(() => remote.nudge(), 4000); // 인터넷이 다시 붙을 시간을 주고 원격 연결 다시
+    });
+    powerMonitor.on('lock-screen', () => {
+      rest.locked = true;
+      applyRest('화면 잠금');
+    });
+    powerMonitor.on('unlock-screen', () => {
+      rest.locked = false;
+      rest.idle = false;
+      applyRest('잠금 풀림');
     });
     app.on('before-quit', () => log('꺼짐'));
     if (IS_MAC && app.dock) app.dock.setIcon(ICON);
@@ -3875,6 +4017,7 @@ if (!app.requestSingleInstanceLock()) {
       lastCursor = key;
       win.webContents.send('cursor', { x: p.x - b.x, y: p.y - b.y });
     }, 33);
+    setInterval(tickRest, 2000);
     setInterval(checkReminders, CHECK_MS);
     setInterval(tickSchool, CHECK_MS);
     setInterval(() => refresh(), REFRESH_MS);
