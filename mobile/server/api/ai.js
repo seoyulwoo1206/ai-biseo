@@ -13,6 +13,23 @@ const MODEL = 'claude-haiku-5-5';
 const TABLE = 'aibiseo_ai_access';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const TOOL_NAME = /^[a-z][a-z0-9_]{0,39}$/;
+
+// PC·폰이 보낸 비서 기능 도구 정의 (실행은 PC·폰이 한다. 서버는 Claude 에게 건네기만)
+function clientTools(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .slice(0, 16)
+    .filter((t) => t && TOOL_NAME.test(t.name) && t.name !== 'web_search' && t.input_schema && typeof t.input_schema === 'object' && JSON.stringify(t.input_schema).length < 4000)
+    .map((t) => ({ name: t.name, description: String(t.description || '').slice(0, 1200), input_schema: t.input_schema }));
+}
+
+// 도구를 쓰는 대화는 PC·폰이 메시지 전체(도구 결과 포함)를 들고 다닌다
+function rawMessages(list) {
+  if (!Array.isArray(list) || !list.length || list.length > 40) return null;
+  const ok = list.every((m) => m && (m.role === 'user' || m.role === 'assistant') && (typeof m.content === 'string' || Array.isArray(m.content)));
+  return ok ? list.map((m) => ({ role: m.role, content: m.content })) : null;
+}
 
 function fail(res, code, errCode, message) {
   return json(res, code, { code: errCode, message });
@@ -52,17 +69,19 @@ async function askHaiku(body) {
     e.code = 'NO_SERVER_KEY';
     throw e;
   }
+  const raw = rawMessages(body.messages);
   const question = String(body.question || '').slice(0, 4000).trim();
-  if (!question) throw Object.assign(new Error('질문이 비었어.'), { code: 'BAD' });
+  if (!question && !raw) throw Object.assign(new Error('질문이 비었어.'), { code: 'BAD' });
   const history = (Array.isArray(body.history) ? body.history : [])
     .slice(-8)
     .filter((h) => h && typeof h.text === 'string' && h.text.trim())
     .map((h) => ({ role: h.role === 'model' ? 'assistant' : 'user', content: h.text.slice(0, 4000) }));
   const img = body.image && typeof body.image.data === 'string' && MIMES.has(body.image.mime) ? body.image : null;
   const content = img ? [{ type: 'image', source: { type: 'base64', media_type: img.mime, data: img.data } }, { type: 'text', text: question }] : question;
-  const messages = [...history, { role: 'user', content }];
+  const messages = raw || [...history, { role: 'user', content }];
   // 대화가 user 로 시작하고 번갈아 오게 (앞쪽이 assistant 면 뺀다)
   while (messages.length > 1 && messages[0].role !== 'user') messages.shift();
+  const extra = clientTools(body.tools);
   const effort = ['low', 'medium', 'high'].includes(body.effort) ? body.effort : 'low';
   const api = new Anthropic({ apiKey: key, timeout: (img ? 55 : 45) * 1000, maxRetries: 1 });
   const params = {
@@ -70,7 +89,7 @@ async function askHaiku(body) {
     max_tokens: 8000,
     system: String(body.system || '').slice(0, 8000),
     output_config: { effort },
-    tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 3 }],
+    tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 3 }, ...extra],
   };
   let res;
   try {
@@ -83,6 +102,8 @@ async function askHaiku(body) {
     throw Object.assign(new Error(friendly(e)), { code: 'CLAUDE' });
   }
   if (res.stop_reason === 'refusal') return { text: '그건 내가 대답하기 어려운 질문이야. 다른 걸 물어봐 줄래?', sources: [], model: res.model };
+  // 비서 기능 도구를 부르면: 그대로 돌려줘서 PC·폰이 실행하고 결과를 붙여 다시 묻게 한다
+  if (res.stop_reason === 'tool_use') return { stop_reason: 'tool_use', content: res.content, model: res.model };
   const texts = [];
   const sources = [];
   for (const block of res.content) {

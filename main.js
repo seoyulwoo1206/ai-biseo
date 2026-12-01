@@ -20,6 +20,7 @@ const connect = require('./lib/connect');
 const school = require('./lib/school');
 const studylog = require('./lib/studylog');
 const shared = require('./lib/shared');
+const agent = require('./lib/agent');
 shared.init(async () => {
   const { data } = await checkmate.client().auth.getSession();
   return data.session ? data.session.access_token : null;
@@ -1042,6 +1043,7 @@ function reminderTime(args) {
 
 async function bridgeTool(name, args, client) {
   const from = `${client}에서 부탁했어`;
+  const tell = (card, sec) => client !== 'ask' && say(card, sec); // 물어보기에서 부른 건 물어보기 창에 대답이 나온다
   switch (name) {
     case 'get_today': {
       await refresh();
@@ -1082,7 +1084,7 @@ async function bridgeTool(name, args, client) {
       await refresh();
       react('happy');
       const day = row.date === checkmate.dateKey() ? '오늘' : row.date;
-      say({ title: `할 일 추가: ${row.title}`, sub: `${day} · ${row.goal} · ${from}`, tone: 'happy', icon: '✅' }, 8);
+      tell({ title: `할 일 추가: ${row.title}`, sub: `${day} · ${row.goal} · ${from}`, tone: 'happy', icon: '✅' }, 8);
       return { added: { id: row.id, title: row.title, date: row.date, goal: row.goal } };
     }
     case 'update_todo': {
@@ -1091,7 +1093,7 @@ async function bridgeTool(name, args, client) {
       if (op === 'rename' && !clip(args.title, 100)) throw new Error('title is required for rename');
       const r = await todoActionCore({ id: clip(args.id, 64), op, title: clip(args.title, 100) });
       if (!r.ok) throw new Error(r.message);
-      say({ title: r.message, sub: from, tone: 'happy', icon: '✅' }, 6);
+      tell({ title: r.message, sub: from, tone: 'happy', icon: '✅' }, 6);
       return { ok: true, message: r.message };
     }
     case 'start_focus': {
@@ -1121,7 +1123,7 @@ async function bridgeTool(name, args, client) {
       const at = reminderTime(args);
       const item = addAlarm(at, what, args.alarm ? 'alarm' : 'remind');
       react('nod');
-      say({ title: `${whenText(at)}에 알려줄게 ${args.alarm ? '⏰' : '🔔'}`, sub: `"${what}" · ${from}`, tone: 'info', icon: '🔔' }, 8);
+      tell({ title: `${whenText(at)}에 알려줄게 ${args.alarm ? '⏰' : '🔔'}`, sub: `"${what}" · ${from}`, tone: 'info', icon: '🔔' }, 8);
       return { id: item.id, when: whenText(at), kind: item.kind, note: 'The assistant must be running at that time to ring.' };
     }
     case 'cancel_reminder': {
@@ -1130,14 +1132,14 @@ async function bridgeTool(name, args, client) {
       const hit = list.find((a) => a.id === id);
       if (!hit) throw new Error('no reminder with that id');
       saveAlarms(list.filter((a) => a.id !== id));
-      say({ title: '알림 하나 지웠어', sub: `${whenText(hit.at)} "${hit.what}" · ${from}`, tone: 'info', icon: '🗑️' }, 6);
+      tell({ title: '알림 하나 지웠어', sub: `${whenText(hit.at)} "${hit.what}" · ${from}`, tone: 'info', icon: '🗑️' }, 6);
       return { cancelled: { id, when: whenText(hit.at), what: hit.what } };
     }
     case 'show_message': {
       const title = clip(args.title, 60);
       if (!title) throw new Error('title is empty');
       const detail = clip(args.detail, 300);
-      say({ title, sub: detail ? `${detail}\n— ${client}` : `— ${client}`, tone: 'info', icon: '💬' }, 15);
+      tell({ title, sub: detail ? `${detail}\n— ${client}` : `— ${client}`, tone: 'info', icon: '💬' }, 15);
       return { shown: true };
     }
     default:
@@ -2101,12 +2103,182 @@ function charName() {
 
 const askHistory = []; // { role: 'user' | 'model', text }
 
+// ======================================================================
+// 물어보기 AI 가 비서 기능을 직접 쓰기 (lib/agent.js 의 도구들)
+// ======================================================================
+// AI 에게 미리 알려 주는 오늘 상황 (할 일 id 까지 알아야 "다 했어"·"미뤄줘"를 바로 한다)
+function agentContext() {
+  const L = ['[오늘 상황 · 이미 알고 있는 것]'];
+  if (!today) L.push('체크메이트: 로그인 안 됐거나 아직 못 불러옴 (할 일 도구가 실패할 수 있어)');
+  else {
+    L.push('할 일 (id | 제목 | 상태 | 목표 | 알림):');
+    for (const t of today.todos) L.push(`- ${t.id} | ${t.title} | ${t.done ? '완료' : '남음'} | ${t.goal || '-'} | ${t.remindAt ? hhmm(t.remindAt) : '-'}`);
+    if (!today.todos.length) L.push('- (없음)');
+    L.push('오늘 일정: ' + (today.events.length ? today.events.map((e) => `${e.start || '종일'}${e.end ? '~' + e.end : ''} ${e.title}`).join(', ') : '없음'));
+    L.push('목표: ' + ((today.goals || []).map((g) => g.name).join(', ') || '없음'));
+    if ((today.dDays || []).length) L.push('D-day: ' + today.dDays.map((d) => `${d.title} D-${d.days}`).join(', '));
+  }
+  const alarms = loadAlarms().filter((a) => a.at > Date.now());
+  L.push('알림·알람 (id | 언제 | 내용): ' + (alarms.length ? alarms.map((a) => `${a.id} | ${whenText(a.at)} | ${a.what}`).join(' / ') : '없음'));
+  const t = timerState();
+  L.push('타이머: ' + (t ? `${t.mode === 'focus' ? '집중' : t.mode === 'break' ? '쉬는 시간' : '타이머'} ${Math.ceil(t.left / 60)}분 남음` : '없음') + ` · 기본 집중 ${focusMinutes()}분`);
+  const sc = schoolCfg();
+  L.push('학교: ' + (sc.school ? `${sc.school.name} ${sc.grade || '?'}학년 ${sc.cls || '?'}반 (시간표·급식은 get_school)` : '안 정함'));
+  return L.join('\n');
+}
+
+const DELETE_WORDS = /지워|지우|삭제|없애|제거|빼\s*줘|빼\s*주|취소/;
+
+// AI 가 부른 도구 실행. said = 사용자가 이번에 한 말, acted = 한 일을 모아 대답 아래에 보여 준다
+async function agentTool(name, input, said, acted) {
+  const changedTodos = () => (acted.todos = true);
+  switch (name) {
+    case 'get_today':
+      return bridgeTool('get_today', {}, 'ask');
+    case 'add_todo': {
+      const title = clip(input.title, 100);
+      if (!title) throw new Error('title is empty');
+      if (!(await checkmate.currentUser().catch(() => null))) throw new Error('체크메이트에 로그인되어 있지 않아. 설정 → 일정 · 체크메이트에서 로그인해야 해.');
+      const date = dayKeyFrom(input.date);
+      if (!today) await refresh();
+      const goals = (today && today.goals) || [];
+      const key = clip(input.goal, 40).replace(/\s+/g, '');
+      const goal = key ? goals.find((g) => g.name.replace(/\s+/g, '') === key) : null;
+      let remindAt = null;
+      const rm = clip(input.remind_at, 5).match(/^(\d{1,2}):(\d{2})$/);
+      if (rm) {
+        const [y, mo, d] = date.split('-').map(Number);
+        remindAt = new Date(y, mo - 1, d, Number(rm[1]), Number(rm[2]));
+        if (remindAt <= new Date()) remindAt = null;
+      }
+      const row = await checkmate.addTodo(title, { goalId: goal ? goal.id : null, date, remindAt });
+      await refresh();
+      changedTodos();
+      const day = row.date === checkmate.dateKey() ? '' : `${row.date.slice(5).replace('-', '/')} `;
+      acted.push(`✅ ${day}${row.title}`);
+      return { added: { id: row.id, title: row.title, date: row.date, goal: row.goal, remind_at: remindAt ? hhmm(remindAt) : null }, goal_note: key && !goal ? `goal "${input.goal}" not found, added without goal` : undefined };
+    }
+    case 'update_todo': {
+      const id = clip(input.id, 64);
+      const op = clip(input.action, 10);
+      if (!today) await refresh();
+      const t = today && today.todos.find((x) => x.id === id);
+      if (!t) throw new Error('오늘 할 일 중에 그 id 가 없어 (get_today 로 다시 봐)');
+      if (op === 'delete' && !DELETE_WORDS.test(said)) throw new Error('사용자가 이번 말에서 지우라고 하지 않았어. 지우기 전에 먼저 물어봐.');
+      if (op === 'move') {
+        const date = dayKeyFrom(input.date);
+        await checkmate.moveTodo(id, date);
+        await refresh();
+        changedTodos();
+        acted.push(`➡️ ${t.title} → ${date.slice(5).replace('-', '/')}`);
+        return { ok: true, moved_to: date };
+      }
+      if (!['done', 'undone', 'rename', 'delete'].includes(op)) throw new Error('unknown action');
+      if (op === 'rename' && !clip(input.title, 100)) throw new Error('title is required for rename');
+      const r = await todoActionCore({ id, op, title: clip(input.title, 100) });
+      if (!r.ok) throw new Error(r.message);
+      changedTodos();
+      acted.push({ done: `☑️ ${t.title}`, undone: `↩️ ${t.title}`, rename: `✏️ ${clip(input.title, 100)}`, delete: `🗑️ ${t.title}` }[op]);
+      return { ok: true, message: r.message };
+    }
+    case 'add_reminder': {
+      const r = await bridgeTool('add_reminder', input, 'ask');
+      acted.push(`${input.alarm ? '⏰' : '🔔'} ${r.when}`);
+      return r;
+    }
+    case 'cancel_reminder': {
+      const r = await bridgeTool('cancel_reminder', input, 'ask');
+      acted.push(`🔕 ${r.cancelled.when}`);
+      return r;
+    }
+    case 'start_focus': {
+      const r = await bridgeTool('start_focus', input, 'ask');
+      acted.push(`🍅 집중 ${r.minutes}분`);
+      return r;
+    }
+    case 'start_timer': {
+      const r = await bridgeTool('start_timer', input, 'ask');
+      acted.push(`⏱️ 타이머 ${r.minutes}분`);
+      return r;
+    }
+    case 'stop_timer': {
+      const r = await bridgeTool('stop_timer', {}, 'ask');
+      if (r.stopped) acted.push('⏹️ 타이머 멈춤');
+      return r;
+    }
+    case 'get_school': {
+      const c = schoolCfg();
+      if (!c.school) throw new Error('학교를 아직 안 골랐어 (설정 → 학교)');
+      const date = dayKeyFrom(input.date);
+      const off = Math.round((new Date(date + 'T00:00:00') - new Date(checkmate.dateKey() + 'T00:00:00')) / 86400000);
+      const what = ['timetable', 'meal', 'both'].includes(input.what) ? input.what : 'both';
+      const out = { date, school: c.school.name };
+      if (what !== 'meal') {
+        const rows = await dayTimetable(off).catch((e) => ({ error: e.message }));
+        const bell = bellOf();
+        out.timetable = Array.isArray(rows)
+          ? rows.map((r) => {
+              const b = bell.find((x) => x.period === r.period);
+              return { period: r.period, subject: r.subject, start: b ? school.hm(b.start) : null, end: b ? school.hm(b.end) : null };
+            })
+          : rows || '반을 안 골랐어';
+      }
+      if (what !== 'timetable') {
+        const m = await school.meals(c.school, dayAfter(off), neisKey()).catch((e) => ({ error: e.message }));
+        out.meals = m.error ? m : Object.fromEntries(Object.entries(m).map(([k, v]) => [k, { dishes: v.dishes, kcal: v.kcal || null }]));
+      }
+      return out;
+    }
+    case 'get_weather': {
+      const w = await weather.get(placeConfig());
+      return { place: w.place, now: w.now, today: w.today, tomorrow: w.tomorrow, dust: w.dust || null, next_hours: w.hours || [], advice: weather.advice(w) };
+    }
+    case 'open_app': {
+      const nm = clip(input.name, 40);
+      if (!nm) throw new Error('name is empty');
+      const url = apps.site(nm);
+      if (url) {
+        shell.openExternal(url);
+        acted.push(`🌐 ${nm}`);
+        return { opened: nm };
+      }
+      await apps.load();
+      const hit = apps.find(nm);
+      if (!hit) throw new Error(`"${nm}" 앱을 이 PC 에서 못 찾았어`);
+      apps.launch(hit);
+      acted.push(`🚀 ${hit.name}`);
+      return { opened: hit.name };
+    }
+    default:
+      throw new Error(`unknown tool: ${name}`);
+  }
+}
+
+function agentFor(question, acted) {
+  return { tools: agent.TOOLS, guide: agent.GUIDE, context: agentContext(), runTool: (name, input) => agentTool(name, input, question, acted) };
+}
+
+// 패턴으로 바로 해도 틀릴 일이 없는 짧고 분명한 말만 빠른 길로 (나머지는 AI 가 알아듣고 직접 한다)
+const FAST_TYPES = new Set(['empty', 'time', 'date', 'calc', 'hello', 'love', 'dance', 'thanks', 'help', 'me', 'brief', 'screen', 'search', 'timer-stop', 'study-report']);
+function fastPath(r, input) {
+  if (FAST_TYPES.has(r.type)) return true;
+  const s = String(input).trim();
+  if (r.type === 'open') return s.length <= 16;
+  if (r.type === 'timer') return /^\d+\s*(초|분|시간)\s*(짜리\s*)?타이머/.test(s) && s.length <= 16;
+  if (r.type === 'focus') return /^(\d+\s*분\s*)?(집중|뽀모도로)(\s*(시작|하자|할래|모드|해\s*줘|켜\s*줘))?[!.~]*$/.test(s);
+  if (r.type === 'today') return /^(오늘\s*)?(할\s*일|일정)\s*(뭐야|뭐\s*있어|알려\s*줘|보여\s*줘)?\??$/.test(s);
+  if (r.type === 'meal') return s.length <= 14 && !/추천|먹을까|먹지|어때/.test(s);
+  if (r.type === 'timetable') return s.length <= 14 && !/준비물|정리|계획|어때/.test(s);
+  if (r.type === 'weather') return s.length <= 12 && !/입을까|옷|할까|갈까/.test(s);
+  return false;
+}
+
 // 공용 Haiku 인데 아직 승인 상태를 모르면 (막 켰을 때) 서버에 먼저 물어본다
 async function sharedReady() {
   if (aiConfig().provider === 'shared' && !shared.hasKey()) await shared.refresh();
 }
 
-async function askAI(question) {
+async function askAI(question, { act = false } = {}) {
   await sharedReady();
   const st = ai.status(aiConfig());
   if (!st.ready) return null;
@@ -2116,19 +2288,21 @@ async function askAI(question) {
   }
   try {
     react('nod');
-    const r = await ai.ask(aiConfig(), question, askHistory, charName());
+    const acted = [];
+    const r = await ai.ask(aiConfig(), question, askHistory, charName(), null, act ? agentFor(question, acted) : { context: agentContext() });
     askHistory.push({ role: 'user', text: question }, { role: 'model', text: r.text });
+    if (acted.todos && win) say(summary(), 12); // 할 일이 바뀌었으면 캐릭터 말풍선에도
     if (askHistory.length > 16) askHistory.splice(0, askHistory.length - 16);
     react('happy');
     const who = ai.whoOf(st.provider);
     return {
       text: r.text,
-      sub: `${who}가 도와줬어`,
+      sub: acted.length ? acted.slice(0, 5).join(' · ') + (acted.length > 5 ? ` 외 ${acted.length - 5}개` : '') : `${who}가 도와줬어`,
       buttons: (r.sources || []).map((src) => ({ label: src.title, action: 'link', url: src.url })),
       ai: true,
     };
   } catch (e) {
-    return { text: e.message === 'NO_KEY' ? 'AI 키가 없어. 설정 → AI 연결에서 넣어 줘.' : e.message, buttons: SEARCH_BUTTONS(question) };
+    return { text: e.message === 'NO_KEY' ? 'AI 키가 없어. 설정 → AI 연결에서 넣어 줘.' : e.message, buttons: SEARCH_BUTTONS(question), failed: true };
   }
 }
 
@@ -2262,6 +2436,12 @@ function checkSavedKeys() {
 // 물어본 말 처리 → 대답 { text, sub, buttons }
 async function answer(input) {
   const r = intent.parse(input);
+  // Claude·공용 Haiku: 짧고 분명한 말 말고는 AI 가 알아듣고 도구로 직접 한다 (패턴은 복잡한 말을 자주 틀려서)
+  if (ai.canAct(aiConfig().provider) && !fastPath(r, input)) {
+    const viaAI = await askAI(input, { act: true });
+    // AI 가 안 되면(인터넷·키 문제) 할 일·알람 같은 건 패턴으로라도 해 본다
+    if (viaAI && !(viaAI.failed && !['unknown', 'wiki'].includes(r.type))) return viaAI;
+  }
   switch (r.type) {
     case 'empty':
       return { text: '궁금한 걸 말하거나 적어 줘!' };
@@ -2439,6 +2619,7 @@ async function answer(input) {
       return {
         text: '이런 걸 할 수 있어!',
         sub: [
+          ...(ai.canAct(aiConfig().provider) ? ['✨ Claude 연결돼 있어서 편하게 말해도 돼: "내일 3시 학원인데 2시 반에 알려줘", "영어 단어 다 했어", "숙제 내일로 미뤄줘", "물리 3단원이랑 영어 단어 할 일로 넣어줘"', ''] : []),
           '• 지금 몇 시야 / 오늘 며칠이야',
           '• 오늘 할 일 알려줘',
           '• 집중 시작 / 50분 집중 / 집중 시간 45분으로 바꿔줘 / 이번 주 공부 얼마나 했어',
@@ -2872,6 +3053,82 @@ async function studySelfTest(wait) {
 }
 
 // 학교 시험: 공개된 학교(서울 가락고 1학년 1반)로 진짜 나이스를 불러 본다 (임시 설정에서만)
+// 물어보기 AI 시험: 가짜 Claude 서버가 정해 둔 대로 도구를 부르게 하고, 비서가 실제로 그 일을 하는지 본다
+async function agentSelfTest(wait) {
+  const http = require('http');
+  const calls = [];
+  // 사용자 말 → 가짜 Claude 가 부를 도구
+  const SCRIPT = {
+    '내일 3시 학원인데 2시 반에 알려주고 25분 타이머도': (tomorrow) => [
+      { name: 'add_reminder', input: { what: '학원 갈 준비', at: `${tomorrow} 14:30` } },
+      { name: 'start_timer', input: { minutes: 25 } },
+    ],
+    '5분 뒤에 물 마시라고 해줘': () => [{ name: 'add_reminder', input: { what: '물 마시기', in_minutes: 5 } }],
+    '영어 단어 끝났어': () => [{ name: 'update_todo', input: { id: 'nope', action: 'done' } }],
+    '알람 다 보여주고 첫 번째 꺼 취소해': () => [{ name: 'cancel_reminder', input: { id: loadAlarms()[0] && loadAlarms()[0].id } }],
+    '공부 계획 세워줘': () => [],
+    '오늘 날씨에 뭐 입을까': () => [{ name: 'get_weather', input: {} }],
+  };
+  const srv = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      const b = JSON.parse(body);
+      const last = b.messages[b.messages.length - 1];
+      const asked = b.messages.filter((m) => m.role === 'user' && typeof m.content === 'string');
+      const said = asked.length ? asked[asked.length - 1].content : String(last.content);
+      calls.push({ said, tools: (b.tools || []).map((t) => t.name), lastIsResult: Array.isArray(last.content) && last.content[0] && last.content[0].type === 'tool_result', results: Array.isArray(last.content) ? last.content.map((r) => (r.is_error ? 'ERR ' : '') + String(r.content).slice(0, 80)) : null, hasContext: /오늘 상황/.test(b.system), hasGuide: /비서 기능 쓰기/.test(b.system) });
+      const msg = (content, stop) => JSON.stringify({ id: 'm', type: 'message', role: 'assistant', model: b.model, content, stop_reason: stop, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      const d = new Date();
+      d.setDate(d.getDate() + 1);
+      const plan = SCRIPT[said] ? SCRIPT[said](checkmate.dateKey(d)) : [];
+      if (!(Array.isArray(last.content) && last.content[0] && last.content[0].type === 'tool_result') && plan.length) {
+        return res.end(msg(plan.map((t, i) => ({ type: 'tool_use', id: 'tu' + i, name: t.name, input: t.input })), 'tool_use'));
+      }
+      res.end(msg([{ type: 'text', text: plan.length ? '**해 놨어!** 확인해 봐.' : '**계획**은 이렇게 세워 보자.\n• 수학: 30분' }], 'end_turn'));
+    });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  process.env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${srv.address().port}`;
+  keys.save('claude', 'sk-ant-api03-selftest-not-a-real-key-000000000000');
+  saveConfig({ ai: { provider: 'claude', claudeModel: 'claude-haiku-5-5' } });
+  saveAlarms([]);
+  const ask = async (q) => {
+    const n = calls.length;
+    const r = await answer(q);
+    console.log(`SELFTEST agent "${q}" → ${String(r.text).split('\n')[0].slice(0, 50)} | sub: ${r.sub || ''} | AI calls: ${calls.length - n}`);
+    for (const c of calls.slice(n)) if (c.results) console.log('    tool results:', JSON.stringify(c.results));
+    return r;
+  };
+  // 빠른 길 (AI 안 부름)
+  await ask('10분 타이머');
+  await ask('지금 몇 시야');
+  stopTimer(true);
+  // AI 가 도구로
+  await ask('내일 3시 학원인데 2시 반에 알려주고 25분 타이머도');
+  const al = loadAlarms();
+  console.log('SELFTEST agent → alarms:', JSON.stringify(al.map((a) => ({ when: whenText(a.at), what: a.what }))), '| timer:', JSON.stringify(timerState() && { mode: timerState().mode, total: timerState().total }));
+  await ask('5분 뒤에 물 마시라고 해줘');
+  await ask('영어 단어 끝났어');
+  await ask('알람 다 보여주고 첫 번째 꺼 취소해');
+  console.log('SELFTEST agent → alarms left:', loadAlarms().length);
+  await ask('공부 계획 세워줘');
+  await ask('오늘 날씨에 뭐 입을까');
+  console.log('SELFTEST agent system has context/guide:', calls.every((c) => c.hasContext), calls.every((c) => c.hasGuide), '| tools sent:', calls[0] && calls[0].tools.join(','));
+  // 지우기 안전장치: 지우라는 말이 없으면 거절
+  today = { date: checkmate.dateKey(), events: [], goals: [], dDays: [], todos: [{ id: 't1', title: '영어 단어', done: false, goal: '' }] };
+  const acted = [];
+  const g1 = await agentTool('update_todo', { id: 't1', action: 'delete' }, '영어 단어 끝났어', acted).catch((e) => 'blocked: ' + e.message);
+  console.log('SELFTEST agent delete guard (no delete words):', g1);
+  const g2 = await agentTool('update_todo', { id: 't1', action: 'delete' }, '영어 단어 할 일 지워줘', acted).catch((e) => 'tried (checkmate): ' + e.message.slice(0, 40));
+  console.log('SELFTEST agent delete with words:', typeof g2 === 'string' ? g2 : JSON.stringify(g2));
+  today = null;
+  stopTimer(true);
+  saveAlarms([]);
+  srv.close();
+}
+
 // 쉬기 시험: 잠금·자리 비움·절전을 흉내 내서 창이 숨고 그리기가 멈추는지, 돌아오면 다시 나오고 알림을 모아 보여 주는지
 async function restSelfTest(wait) {
   const js = (c) => win.webContents.executeJavaScript(c);
@@ -3224,6 +3481,12 @@ function selfTest() {
     // AI_REMOTETEST=1 : 원격 연결(PC 쪽)만 시험하고 끝낸다
     if (process.env.AI_REMOTETEST) {
       await remoteSelfTest(wait).catch((e) => console.log('SELFTEST remote crashed:', e.stack));
+      app.quit();
+      return;
+    }
+    // AI_AGENTTEST=1 : 물어보기 AI 가 도구로 비서 기능을 직접 쓰는지 (가짜 Claude 로) 시험하고 끝낸다
+    if (process.env.AI_AGENTTEST) {
+      await agentSelfTest(wait).catch((e) => console.log('SELFTEST agent crashed:', e.stack));
       app.quit();
       return;
     }
