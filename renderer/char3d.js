@@ -774,6 +774,7 @@ export function createCharacter3D(canvas) {
     squash.add(current);
     baseTop = measure();
     applyAccessory();
+    if (typeof wake === "function") wake();
   }
 
   function setAccessory(id) {
@@ -808,6 +809,7 @@ export function createCharacter3D(canvas) {
 
   function play(name, dur, extra = {}) {
     acts[name] = { start: now(), dur, ...extra };
+    wake();
   }
   // 진행률 0~1, 끝났으면 -1
   function prog(name, t) {
@@ -862,23 +864,60 @@ export function createCharacter3D(canvas) {
     m.sad.visible = mouth === 'sad';
   }
 
-  // 그리는 횟수 조절: 움직일 때만 초당 60번, 가만히 숨 쉴 때 30번, 잘 때 15번.
-  // (예전엔 화면 주사율(120Hz 등) 그대로 계속 그려서 GPU·CPU 를 많이 썼다)
+  // 그리는 횟수 조절 (배터리 아끼기): 손으로 잡고 있을 때만 초당 60번,
+  // 동작(점프·춤 등) 40번, 눈으로 커서 따라가기·깜빡임 30번(커서 위치도 초당 30번 온다),
+  // 가만히 숨 쉴 때 15번, 잘 때 8번. (그림 한 번에 CPU 가 일정하게 들어서, 횟수가 곧 배터리)
+  // (예전엔 화면 주사율(120Hz 등) 그대로 계속 그렸고, 그다음엔 움직일 때마다 60번 그렸다)
   let lastDraw = 0;
   function targetFps(t) {
-    if (held || Object.keys(acts).length) return 60;
+    if (held) return 60;
+    if (Object.keys(acts).length) return 40;
     const lx = sleeping ? 0 : look.tx; // 잘 때는 고개가 가운데로 돌아간다
     const ly = sleeping ? 0 : look.ty;
-    if (Math.abs(lx - look.x) + Math.abs(ly - look.y) > 0.004) return 60;
-    if (blinkStart >= 0 || t < blushUntil) return 60;
-    return sleeping ? 15 : 30;
+    if (Math.abs(lx - look.x) + Math.abs(ly - look.y) > 0.004) return 30;
+    if (blinkStart >= 0 || t < blushUntil) return 30;
+    return sleeping ? 8 : 15;
+  }
+
+  // 다음 그림 예약: 초당 60번일 때만 화면 주사율(requestAnimationFrame)에 맞추고,
+  // 그보다 적게 그릴 땐 그때까지 푹 쉬었다가 깬다.
+  // (예전엔 그릴 게 없어도 화면이 바뀔 때마다(초당 60~120번) 깨어나서 확인만 하느라 CPU·GPU 를 썼다)
+  let rafPending = false;
+  let sleepTimer = null;
+  function frameSoon() {
+    if (rafPending) return;
+    rafPending = true;
+    requestAnimationFrame(tick);
+  }
+  function schedule(t) {
+    const fps = window.__noFpsCap ? 1000 : targetFps(t);
+    if (fps >= 60) return frameSoon();
+    const wait = Math.max(0, (lastDraw + 1 / fps - t) * 1000 - 6);
+    sleepTimer = setTimeout(() => {
+      sleepTimer = null;
+      frameSoon();
+    }, wait);
+  }
+  // 잡기·동작·눈 돌리기처럼 바로 그려야 할 때: 쉬던 걸 깨운다
+  function wake() {
+    if (!sleepTimer) return;
+    clearTimeout(sleepTimer);
+    sleepTimer = null;
+    frameSoon();
   }
 
   function tick() {
-    requestAnimationFrame(tick);
-    if (!current || document.hidden) return;
+    rafPending = false;
+    if (!current || document.hidden) {
+      // 숨어 있는 동안엔 가끔만 확인 (보이면 다시 그린다)
+      sleepTimer = setTimeout(() => {
+        sleepTimer = null;
+        frameSoon();
+      }, 300);
+      return;
+    }
     const t = now();
-    if (!window.__noFpsCap && t - lastDraw < 1 / targetFps(t) - 0.004) return;
+    if (!window.__noFpsCap && t - lastDraw < 1 / targetFps(t) - 0.004) return schedule(t);
     lastDraw = t;
     window.__draws = (window.__draws || 0) + 1; // 속도 재기용 (그린 횟수)
     const dt = Math.min(t - last, 0.1);
@@ -1094,8 +1133,9 @@ export function createCharacter3D(canvas) {
     }
 
     renderer.render(scene, camera);
+    schedule(t);
   }
-  requestAnimationFrame(tick);
+  frameSoon();
 
   return {
     setType,
@@ -1108,6 +1148,7 @@ export function createCharacter3D(canvas) {
       const kk = 1 / (unitPx() * (close ? 1.3 : 3));
       look.tx = THREE.MathUtils.clamp((px - c.x) * kk, -1, 1) * 0.5;
       look.ty = THREE.MathUtils.clamp((py - c.y) * kk, -1, 1) * 0.3;
+      wake();
     },
     // 캐릭터가 차지하는 영역 (캔버스 기준 px). 점프·이모티콘 자리만큼 위쪽 여유를 둔다.
     bounds(extraTop = 0) {
@@ -1157,15 +1198,19 @@ export function createCharacter3D(canvas) {
     // ---- 표정 ----
     express(name, sec = 1.5) {
       expr = { name, until: now() + sec };
+      wake();
     },
     blush(sec = 2) {
       blushUntil = now() + sec;
+      wake();
     },
     setSleeping(v) {
       sleeping = v;
+      wake();
     },
     setHeld(v) {
       held = v;
+      wake();
     },
   };
 }

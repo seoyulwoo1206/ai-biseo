@@ -2635,14 +2635,46 @@ async function perfReport(wait) {
     const b = await win.webContents.executeJavaScript('window.__draws || 0');
     return Math.round(((b - a) * 1000) / ms);
   };
+  // 코어 하나 = 100% 로 센 CPU (모든 프로세스 합)
+  const coreSum = () => app.getAppMetrics().reduce((t, m) => t + m.cpu.cumulativeCPUUsage, 0);
   const measure = async (label, setup) => {
     await win.webContents.executeJavaScript(setup);
     await wait(1500);
     cpu();
+    const c0 = coreSum();
     const d = await draws(6000);
-    console.log(`PERF ${label}: draws/s ${d} | cpu %`, JSON.stringify(cpu()));
+    const core = Math.round(((coreSum() - c0) / 6) * 1000) / 10;
+    console.log(`PERF ${label}: draws/s ${d} | one core ${core}% | cpu %`, JSON.stringify(cpu()));
   };
   await wait(4000);
+  if (process.env.PERF_QUICK) {
+    await wait(14000); // 켤 때 인사·말풍선이 끝날 때까지
+    // 짧게: 가만히 12초 · 커서 움직임 8초 (코어 하나 = 100%)
+    const sum = () => app.getAppMetrics().reduce((t, m) => t + m.cpu.cumulativeCPUUsage, 0);
+    const d0 = await win.webContents.executeJavaScript('window.__draws || 0');
+    let c0 = sum();
+    await wait(12000);
+    const idle = Math.round(((sum() - c0) / 12) * 1000) / 10;
+    const d1 = await win.webContents.executeJavaScript('window.__draws || 0');
+    c0 = sum();
+    const t0 = Date.now();
+    for (let i = 0; Date.now() - t0 < 8000; i++) {
+      win.webContents.send('cursor', { x: 60 + (i % 40) * 4, y: 80 + Math.sin(i / 5) * 40 });
+      await wait(33);
+    }
+    const mv = Math.round(((sum() - c0) / 8) * 1000) / 10;
+    const d2 = await win.webContents.executeJavaScript('window.__draws || 0');
+    console.log(`PERFQ idle ${idle}% (${Math.round((d1 - d0) / 12)}/s) | cursor ${mv}% (${Math.round((d2 - d1) / 8)}/s)`);
+    return;
+  }
+  {
+    const snap = () => Object.fromEntries(app.getAppMetrics().map((m) => [m.pid, { t: m.type + (m.name ? ':' + m.name : ''), c: m.cpu.cumulativeCPUUsage }]));
+    const a0 = snap();
+    await wait(8000);
+    const a1 = snap();
+    const rows = Object.entries(a1).map(([pid, v]) => `${v.t} ${Math.round(((v.c - ((a0[pid] || {}).c || 0)) / 8) * 1000) / 10}%`);
+    console.log('PERF by process (one core %):', rows.join(' | '));
+  }
   await measure('idle, no cap (old)', 'window.__noFpsCap = true; true');
   await measure('idle, capped (new)', 'window.__noFpsCap = false; true');
   // 커서가 움직이는 동안
@@ -2656,9 +2688,10 @@ async function perfReport(wait) {
     }
   };
   cpu();
+  const m0 = coreSum();
   const mv = draws(4000);
   await moveFor(4000);
-  console.log('PERF moving cursor (new): draws/s', await mv, '| cpu %', JSON.stringify(cpu()));
+  console.log('PERF moving cursor (new): draws/s', await mv, `| one core ${Math.round(((coreSum() - m0) / 4) * 1000) / 10}%`, '| cpu %', JSON.stringify(cpu()));
   // 창 여는 시간 (누른 순간 → 화면에 보일 때까지)
   const untilVisible = async (get) => {
     for (let i = 0; i < 250; i++) {
