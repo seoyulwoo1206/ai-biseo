@@ -21,6 +21,7 @@ const school = require('./lib/school');
 const studylog = require('./lib/studylog');
 const shared = require('./lib/shared');
 const agent = require('./lib/agent');
+const days = require('./lib/days');
 shared.init(async () => {
   const { data } = await checkmate.client().auth.getSession();
   return data.session ? data.session.access_token : null;
@@ -528,21 +529,23 @@ function checkReminders() {
   }
 }
 
-// 오늘 카드 데이터 (renderer 의 renderToday 가 그린다)
-function summary(extra = {}) {
-  if (!today) {
+// 오늘 카드 데이터 (renderer 의 renderToday 가 그린다). day 를 주면 그날 카드 (다른 날 보기)
+function summary(extra = {}, day = today) {
+  if (!day) {
     if (lastError) return { title: '일정을 못 불러왔어', sub: lastError, tone: 'sad', icon: '😢' };
     return loginHint();
   }
-  const now = nowMinutes();
+  const todayKey = checkmate.dateKey();
+  const isToday = day.date === todayKey;
+  const now = isToday ? nowMinutes() : -1;
 
   // 일정: 지난 것 / 지금 / 다음 / 나중
   let nextFound = false;
-  const events = today.events.map((e) => {
+  const events = day.events.map((e) => {
     let state = 'later';
     let inMin = null;
     if (!e.start) state = 'allday';
-    else {
+    else if (isToday) {
       const s0 = minutesOf(e.start);
       const s1 = e.end ? minutesOf(e.end) : s0 + 1;
       if (now >= s1) state = 'past';
@@ -556,7 +559,7 @@ function summary(extra = {}) {
     return { time: e.start || '종일', end: e.end, title: e.title, state, inMin };
   });
 
-  const todos = today.todos.map((t) => ({
+  const todos = day.todos.map((t) => ({
     id: t.id,
     title: t.title,
     time: t.remindAt ? hhmm(t.remindAt) : '',
@@ -570,28 +573,44 @@ function summary(extra = {}) {
   const left = total - done;
 
   let cheer;
-  if (!total && !events.some((e) => e.state !== 'past')) cheer = '오늘은 여유로운 날~ 푹 쉬어 ☁️';
+  if (!isToday) cheer = days.dayCheer(day.date, todayKey, done, total, events.length);
+  else if (!total && !events.some((e) => e.state !== 'past')) cheer = '오늘은 여유로운 날~ 푹 쉬어 ☁️';
   else if (ratio === 1) cheer = '오늘 할 일 다 끝냈어! 최고야 🎉';
   else if (ratio >= 0.7) cheer = `${left}개만 더 하면 끝! 거의 다 왔어 💪`;
   else if (ratio >= 0.4) cheer = '벌써 절반 가까이 했네! 이 기세로 ✨';
   else if (done > 0) cheer = '좋아, 시작이 반이야! 🌱';
   else cheer = '오늘도 하나씩 해 보자! 🔥';
 
-  const d = new Date();
-  const day = '일월화수목금토'[d.getDay()];
   return {
     kind: 'today',
-    title: '오늘의 할 일',
-    sub: `${d.getMonth() + 1}월 ${d.getDate()}일 ${day}요일`,
+    ...days.dayHead(day.date, todayKey),
     tone: ratio === 1 && total ? 'happy' : 'info',
     progress: { done, total },
     events,
     todos,
-    goals: today.goals || [],
+    goals: day.goals || (today && today.goals) || [],
     cheer,
     ...extra,
   };
 }
+
+const { shiftDay, dayLabel } = days;
+
+// 그날 카드 (오늘이면 지금 갖고 있는 것으로)
+async function dayCard(key) {
+  if (!days.isKey(key) || key === checkmate.dateKey()) {
+    if (!today) await refresh();
+    return summary();
+  }
+  try {
+    const day = await checkmate.fetchToday(key);
+    return day ? summary({}, day) : loginHint();
+  } catch (e) {
+    return { title: '일정을 못 불러왔어', sub: e.message, tone: 'sad', icon: '😢' };
+  }
+}
+
+ipcMain.handle('card:day', (_e, key) => dayCard(typeof key === 'string' ? key : null));
 
 // ---------- 로그인 창 ----------
 function openLogin() {
@@ -952,11 +971,13 @@ async function addTodoAndRefresh(title, goalId, dayOffset = 0) {
   return row;
 }
 
-ipcMain.handle('todo:add', async (_e, { title, goalId }) => {
+ipcMain.handle('todo:add', async (_e, { title, goalId, date }) => {
   try {
-    const row = await addTodoAndRefresh(title, goalId, 0);
+    const key = days.isKey(date) ? date : checkmate.dateKey();
+    const row = await checkmate.addTodo(title, { goalId, date: key });
+    await refresh();
     react('happy');
-    return { ok: true, message: `추가했어! ✍️`, card: summary(), added: row.title };
+    return { ok: true, message: `추가했어! ✍️`, card: await dayCard(key), added: row.title };
   } catch (e) {
     return { ok: false, message: e.message };
   }
@@ -965,9 +986,11 @@ ipcMain.handle('todo:add', async (_e, { title, goalId }) => {
 // 말풍선 카드에서 할 일 고치기 → 체크메이트에 바로 저장하고 새 카드를 돌려준다
 ipcMain.handle('todo:action', (_e, req) => todoActionCore(req || {}));
 
-async function todoActionCore({ id, op, title }) {
+async function todoActionCore({ id, op, title, date }) {
   try {
     if (typeof id !== 'string') throw new Error('잘못된 요청이야.');
+    const todayKey = checkmate.dateKey();
+    const key = days.isKey(date) ? date : todayKey; // 보고 있던 카드의 날
     let msg = '';
     if (op === 'done') {
       await checkmate.setTodoDone(id, true);
@@ -979,17 +1002,16 @@ async function todoActionCore({ id, op, title }) {
       await checkmate.renameTodo(id, title);
       msg = '이름 바꿨어 ✏️';
     } else if (op === 'tomorrow') {
-      const d = new Date();
-      d.setDate(d.getDate() + 1);
-      await checkmate.moveTodo(id, checkmate.dateKey(d));
-      msg = '내일로 미뤘어 ➡️';
+      const to = shiftDay(key, 1);
+      await checkmate.moveTodo(id, to);
+      msg = `${dayLabel(to)}로 미뤘어 ➡️`;
     } else if (op === 'delete') {
       await checkmate.deleteTodo(id);
       msg = '지웠어 🗑️';
     } else throw new Error('모르는 동작이야.');
     await refresh();
-    const card = summary();
-    const allDone = card.kind === 'today' && card.todos.length > 0 && card.todos.every((t) => t.done);
+    const card = await dayCard(key);
+    const allDone = card.kind === 'today' && card.isToday && card.todos.length > 0 && card.todos.every((t) => t.done);
     if (op === 'done') react(allDone ? 'dance' : 'happy');
     return { ok: true, message: allDone ? '오늘 할 일 전부 끝! 최고야 🎉' : msg, card };
   } catch (e) {
@@ -2135,6 +2157,14 @@ async function agentTool(name, input, said, acted) {
   switch (name) {
     case 'get_today':
       return bridgeTool('get_today', {}, 'ask');
+    case 'get_day': {
+      if (!(await checkmate.currentUser().catch(() => null))) throw new Error('체크메이트에 로그인되어 있지 않아. 설정 → 일정 · 체크메이트에서 로그인해야 해.');
+      const start = dayKeyFrom(input.date);
+      const n = Math.min(14, Math.max(1, Math.round(Number(input.days) || 1)));
+      const keys = Array.from({ length: n }, (_, i) => shiftDay(start, i));
+      const rows = await Promise.all(keys.map((k) => checkmate.fetchToday(k)));
+      return { days: rows.map((d, i) => agent.dayResult(keys[i], d)) };
+    }
     case 'add_todo': {
       const title = clip(input.title, 100);
       if (!title) throw new Error('title is empty');
@@ -2162,8 +2192,9 @@ async function agentTool(name, input, said, acted) {
       const id = clip(input.id, 64);
       const op = clip(input.action, 10);
       if (!today) await refresh();
-      const t = today && today.todos.find((x) => x.id === id);
-      if (!t) throw new Error('오늘 할 일 중에 그 id 가 없어 (get_today 로 다시 봐)');
+      // 오늘 것이 아니면 다른 날 할 일 (get_day 로 본 것)
+      const t = (today && today.todos.find((x) => x.id === id)) || (await checkmate.todoInfo(id).catch(() => null));
+      if (!t) throw new Error('그 id 의 할 일이 없어 (get_today / get_day 로 다시 봐)');
       if (op === 'delete' && !DELETE_WORDS.test(said)) throw new Error('사용자가 이번 말에서 지우라고 하지 않았어. 지우기 전에 먼저 물어봐.');
       if (op === 'move') {
         const date = dayKeyFrom(input.date);
@@ -2175,7 +2206,7 @@ async function agentTool(name, input, said, acted) {
       }
       if (!['done', 'undone', 'rename', 'delete'].includes(op)) throw new Error('unknown action');
       if (op === 'rename' && !clip(input.title, 100)) throw new Error('title is required for rename');
-      const r = await todoActionCore({ id, op, title: clip(input.title, 100) });
+      const r = await todoActionCore({ id, op, title: clip(input.title, 100), date: t.date });
       if (!r.ok) throw new Error(r.message);
       changedTodos();
       acted.push({ done: `☑️ ${t.title}`, undone: `↩️ ${t.title}`, rename: `✏️ ${clip(input.title, 100)}`, delete: `🗑️ ${t.title}` }[op]);
@@ -2440,6 +2471,12 @@ async function answer(input) {
       return { text: `오늘은 ${d.getMonth() + 1}월 ${d.getDate()}일 ${'일월화수목금토'[d.getDay()]}요일이야.` };
     }
     case 'today': {
+      if (r.date && r.date !== checkmate.dateKey()) {
+        const card = await dayCard(r.date);
+        say(card, 20);
+        if (card.kind !== 'today') return { text: card.title, sub: card.sub };
+        return { text: days.dayAnswer(card), sub: '자세한 건 캐릭터 말풍선에 띄웠어 · ‹ › 로 다른 날도 볼 수 있어' };
+      }
       if (!today) await refresh();
       const card = summary();
       say(card, 20);
@@ -2527,7 +2564,7 @@ async function answer(input) {
         const row = await addTodoAndRefresh(g.title, g.goalId, r.dayOffset);
         react('happy');
         const when = ['오늘', '내일', '모레'][r.dayOffset] || '';
-        if (r.dayOffset === 0 && win) say(summary(), 12);
+        if (win) say(r.dayOffset === 0 ? summary() : await dayCard(row.date), 12);
         return { text: `"${row.title}" 추가했어! ✅`, sub: `${when} · ${row.goal} 목표에 넣었어` };
       } catch (e) {
         return { text: '할 일을 못 넣었어 😢', sub: e.message };
@@ -3116,6 +3153,91 @@ async function agentSelfTest(wait) {
   srv.close();
 }
 
+// 다른 날 보기 시험: 가짜 체크메이트로 "내일 할 일", 카드 ‹ › 넘기기, 다른 날 할 일 고치기, AI 의 get_day
+async function daySelfTest(wait, shotDir) {
+  const js = (c) => win.webContents.executeJavaScript(c);
+  const snap = async (name) => shotDir && fs.writeFileSync(path.join(shotDir, name), (await win.webContents.capturePage()).toPNG());
+  const k0 = checkmate.dateKey();
+  const k = (n) => shiftDay(k0, n);
+  const goal = { id: 'g1', name: '수학', color: '#7c6cff' };
+  const store = {
+    [k(-1)]: { events: [], todos: [{ id: 'y1', title: '영어 단어 50개', done: true }, { id: 'y2', title: '국어 비문학', done: false }] },
+    [k0]: { events: [{ id: 'e0', title: '수학 학원', start: '19:00', end: '21:00' }], todos: [{ id: 't1', title: '물리 3단원', done: false }] },
+    [k(1)]: { events: [{ id: 'e1', title: '영어 학원', start: '15:00', end: '17:00' }, { id: 'e2', title: '동아리', start: null, end: null }], todos: [{ id: 'b1', title: '수학 문제집 4단원', done: false }, { id: 'b2', title: '화학 탐구 보고서', done: false }] },
+  };
+  const byId = (id) => Object.entries(store).flatMap(([date, d]) => d.todos.map((t) => ({ t, date, d }))).find((x) => x.t.id === id);
+  Object.assign(checkmate, {
+    currentUser: async () => ({ id: 'u' }),
+    fetchToday: async (day) => {
+      const date = days.isKey(day) ? day : k0;
+      const d = store[date] || { events: [], todos: [] };
+      return { date, events: d.events, todos: d.todos.map((t) => ({ ...t, remindAt: null, goal: goal.name, color: goal.color })), dDays: [], goals: [goal] };
+    },
+    todoInfo: async (id) => {
+      const x = byId(id);
+      if (!x) throw new Error('그 할 일을 찾을 수 없어.');
+      return { id, title: x.t.title, date: x.date };
+    },
+    setTodoDone: async (id, done) => (byId(id).t.done = !!done),
+    moveTodo: async (id, to) => {
+      const x = byId(id);
+      x.d.todos = x.d.todos.filter((t) => t !== x.t);
+      (store[to] = store[to] || { events: [], todos: [] }).todos.push(x.t);
+    },
+    addTodo: async (title, { date }) => {
+      (store[date] = store[date] || { events: [], todos: [] }).todos.push({ id: 'n' + Date.now(), title, done: false });
+      return { id: 'n', title, date, goal: goal.name };
+    },
+  });
+  await refresh();
+  const card = () => js(`({ title: document.querySelector('#bubble .t-title')?.textContent, date: document.querySelector('#bubble .t-date')?.textContent, todos: [...document.querySelectorAll('#bubble .t-todo-title')].map((e) => e.textContent), cheer: document.querySelector('#bubble .t-cheer')?.textContent, hidden: document.getElementById('bubble').classList.contains('hidden') })`);
+  const click = async (sel) => {
+    await js(`document.querySelector(${JSON.stringify(sel)}).click()`);
+    await wait(700);
+  };
+
+  // 1) 물어보기 "내일 할 일 뭐야" → 내일 카드
+  for (const q of ['내일 할 일 뭐야', '어제 할일', '다음주 월요일 일정']) {
+    const r = await answer(q);
+    await wait(900);
+    console.log(`SELFTEST day ask "${q}" → ${r.text} | card: ${JSON.stringify(await card())}`);
+  }
+  await answer('내일 할 일 뭐야');
+  await wait(1200);
+  await snap('day-tomorrow.png');
+
+  // 2) 카드 머리 ‹ › 오늘
+  await click('#bubble .t-day:last-of-type'); // 오늘 버튼 (오늘이 아니면 맨 끝)
+  console.log('SELFTEST day [오늘] →', JSON.stringify(await card()));
+  await click('#bubble .t-day'); // ‹
+  console.log('SELFTEST day [‹] →', JSON.stringify(await card()));
+  await snap('day-yesterday.png');
+  const btns = await js(`[...document.querySelectorAll('#bubble .t-day')].map((b) => b.textContent)`);
+  await js(`[...document.querySelectorAll('#bubble .t-day')].find((b) => b.textContent === '›').click()`);
+  await wait(700);
+  await js(`[...document.querySelectorAll('#bubble .t-day')].find((b) => b.textContent === '›').click()`);
+  await wait(700);
+  console.log('SELFTEST day buttons', JSON.stringify(btns), '[› ›] →', JSON.stringify(await card()));
+
+  // 3) 내일 카드에서 할 일 누르기 → 메뉴 이름 · 다음 날로 미루기
+  await click('#bubble .t-todo');
+  const menu = await js(`[...document.querySelectorAll('#bubble .t-menu .t-mbtn')].map((b) => b.textContent)`);
+  console.log('SELFTEST day todo menu on tomorrow card:', JSON.stringify(menu));
+  await js(`[...document.querySelectorAll('#bubble .t-menu .t-mbtn')].find((b) => /다음 날로/.test(b.textContent))?.click()`);
+  await wait(900);
+  console.log('SELFTEST day after 다음 날로 →', JSON.stringify(await card()), '| moved to', k(2), JSON.stringify((store[k(2)] || { todos: [] }).todos.map((t) => t.title)));
+
+  // 4) AI 도구: get_day 3일 · 다른 날 할 일 완료
+  const acted = [];
+  const gd = await agentTool('get_day', { date: 'tomorrow', days: 3 }, '이번 주말 뭐 있어', acted);
+  console.log('SELFTEST day get_day:', JSON.stringify(gd.days.map((d) => ({ date: d.date, wd: d.weekday, todos: d.todos.map((t) => t.id + ':' + t.title), events: d.events.map((e) => (e.start || '종일') + ' ' + e.title) }))));
+  const up = await agentTool('update_todo', { id: 'b2', action: 'done' }, '내일 화학 보고서 다 했어', acted).catch((e) => 'ERR ' + e.message);
+  console.log('SELFTEST day update other-day todo:', JSON.stringify(up), '| acted', JSON.stringify(acted), '| b2 done', byId('b2').t.done);
+  const bad = await agentTool('update_todo', { id: 'zzz', action: 'done' }, '그거 했어', acted).catch((e) => 'ERR ' + e.message);
+  console.log('SELFTEST day unknown id:', bad);
+  console.log('SELFTEST day fast paths:', JSON.stringify(['내일 할 일', '금요일 일정 뭐야', '12월 10일 할 일 보여줘', '내일 할 일 정리해서 계획 짜줘'].map((q) => [q, fastPath(intent.parse(q), q)])));
+}
+
 // 쉬기 시험: 잠금·자리 비움·절전을 흉내 내서 창이 숨고 그리기가 멈추는지, 돌아오면 다시 나오고 알림을 모아 보여 주는지
 async function restSelfTest(wait) {
   const js = (c) => win.webContents.executeJavaScript(c);
@@ -3474,6 +3596,13 @@ function selfTest() {
     // AI_AGENTTEST=1 : 물어보기 AI 가 도구로 비서 기능을 직접 쓰는지 (가짜 Claude 로) 시험하고 끝낸다
     if (process.env.AI_AGENTTEST) {
       await agentSelfTest(wait).catch((e) => console.log('SELFTEST agent crashed:', e.stack));
+      app.quit();
+      return;
+    }
+    // AI_DAYTEST=1 : 다른 날 할 일·일정 보기만 시험하고 끝낸다
+    if (process.env.AI_DAYTEST) {
+      await wait(2500);
+      await daySelfTest(wait, process.env.AI_SELFTEST_SHOT).catch((e) => console.log('SELFTEST day crashed:', e.stack));
       app.quit();
       return;
     }

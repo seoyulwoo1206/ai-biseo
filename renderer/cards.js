@@ -54,13 +54,29 @@ function ring(done, total) {
   return wrap;
 }
 
-function renderToday(card, expanded, onMore, onTodo, onAdd, onAction) {
+function renderToday(card, expanded, onMore, onTodo, onAdd, onAction, onDay) {
   const root = el('div', 't-card');
 
-  // 머리: 제목 + 날짜 + 진행률
+  // 머리: 제목 + 날짜 + 진행률 (+ 다른 날 보기 ‹ ›)
   const head = el('div', 't-head');
   const titles = el('div', 't-titles');
-  titles.append(el('div', 't-title', card.title), el('div', 't-date', card.sub || ''));
+  const date = el('div', 't-date');
+  date.append(el('span', '', card.sub || ''));
+  if (card.date && onDay) {
+    const nav = (label, key, tip, cls = '') => {
+      const b = el('button', 't-day ' + cls, label);
+      b.title = tip;
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onDay(key);
+      });
+      return b;
+    };
+    date.prepend(nav('‹', card.prev, '전날'));
+    date.append(nav('›', card.next, '다음 날'));
+    if (!card.isToday) date.append(nav('오늘', null, '오늘로', 'home'));
+  }
+  titles.append(el('div', 't-title', card.title), date);
   head.append(titles);
   if (card.progress.total) head.append(ring(card.progress.done, card.progress.total));
   root.append(head);
@@ -158,7 +174,7 @@ function renderToday(card, expanded, onMore, onTodo, onAdd, onAction) {
     }
     body.append(sec);
   } else if (!shown.length) {
-    body.append(el('div', 't-empty big', '오늘은 할 일이 없어 🌿'));
+    body.append(el('div', 't-empty big', card.empty || '오늘은 할 일이 없어 🌿'));
   }
 
   root.append(body);
@@ -360,11 +376,11 @@ function renderSimple(card, onAction) {
   return wrap;
 }
 
-export function renderCard(bubble, card, { seconds, expanded = false, onMore, onAction = () => {}, onTodo, onAdd, onClose }) {
+export function renderCard(bubble, card, { seconds, expanded = false, onMore, onAction = () => {}, onTodo, onAdd, onClose, onDay }) {
   const inner = el('div', 'b-inner');
   inner.append(
     card.kind === 'today'
-      ? renderToday(card, expanded, onMore, onTodo, onAdd, onAction)
+      ? renderToday(card, expanded, onMore, onTodo, onAdd, onAction, onDay)
       : card.kind === 'brief'
         ? renderBrief(card, onAction)
         : card.kind === 'report'

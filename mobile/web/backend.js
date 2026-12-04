@@ -11,6 +11,7 @@ import wiki from '../../lib/wiki.js';
 import school from '../../lib/school.js';
 import shared from '../../lib/shared.js';
 import agent from '../../lib/agent.js';
+import days from '../../lib/days.js';
 
 /* global CHECKMATE_URL, CHECKMATE_KEY */
 
@@ -82,13 +83,14 @@ const checkmate = {
   async signOut() {
     await client().auth.signOut();
   },
-  async fetchToday() {
+  async fetchToday(day) {
     const user = await this.currentUser();
     if (!user) return null;
     const today = dateKey();
+    const date = days.isKey(day) ? day : today;
     const [ev, td, gl, dd] = await Promise.all([
-      client().from('day_events').select('id,title,start_time,end_time').eq('user_id', user.id).eq('date', today),
-      client().from('todos').select('id,title,done,remind_at,goal_id').eq('user_id', user.id).eq('date', today).order('position'),
+      client().from('day_events').select('id,title,start_time,end_time').eq('user_id', user.id).eq('date', date),
+      client().from('todos').select('id,title,done,remind_at,goal_id').eq('user_id', user.id).eq('date', date).order('position'),
       client().from('goals').select('id,name,color,sort_order,archived_at').eq('user_id', user.id).order('sort_order').order('created_at'),
       client().from('d_days').select('id,title,date,emoji,pinned').gte('date', today).order('date').limit(6),
     ]);
@@ -120,7 +122,11 @@ const checkmate = {
       .sort((a, b) => Number(b.pinned) - Number(a.pinned) || a.days - b.days)
       .slice(0, 3);
     const activeGoals = (gl.data || []).filter((g) => !g.archived_at).map((g) => ({ id: g.id, name: g.name, color: g.color }));
-    return { date: today, events, todos, dDays, goals: activeGoals };
+    return { date, events, todos, dDays, goals: activeGoals };
+  },
+  async todoInfo(id) {
+    const t = await this.mine(id);
+    return { id: t.id, title: t.title, date: t.date };
   },
   async mine(id) {
     const user = await this.currentUser();
@@ -702,18 +708,20 @@ export function createAIBackend(host) {
     }
   }
 
-  function summary(extra = {}) {
-    if (!today) {
+  function summary(extra = {}, day = today) {
+    if (!day) {
       if (lastError) return { title: '일정을 못 불러왔어', sub: lastError, tone: 'sad', icon: '😢' };
       return loginHint();
     }
-    const now = nowMinutes();
+    const todayKey = dateKey();
+    const isToday = day.date === todayKey;
+    const now = isToday ? nowMinutes() : -1;
     let nextFound = false;
-    const events = today.events.map((e) => {
+    const events = day.events.map((e) => {
       let state = 'later';
       let inMin = null;
       if (!e.start) state = 'allday';
-      else {
+      else if (isToday) {
         const s0 = minutesOf(e.start);
         const s1 = e.end ? minutesOf(e.end) : s0 + 1;
         if (now >= s1) state = 'past';
@@ -726,31 +734,44 @@ export function createAIBackend(host) {
       }
       return { time: e.start || '종일', end: e.end, title: e.title, state, inMin };
     });
-    const todos = today.todos.map((t) => ({ id: t.id, title: t.title, time: t.remindAt ? hhmm(t.remindAt) : '', done: t.done, color: t.color, goal: t.goal }));
+    const todos = day.todos.map((t) => ({ id: t.id, title: t.title, time: t.remindAt ? hhmm(t.remindAt) : '', done: t.done, color: t.color, goal: t.goal }));
     const done = todos.filter((t) => t.done).length;
     const total = todos.length;
     const ratio = total ? done / total : 1;
     const left = total - done;
     let cheer;
-    if (!total && !events.some((e) => e.state !== 'past')) cheer = '오늘은 여유로운 날~ 푹 쉬어 ☁️';
+    if (!isToday) cheer = days.dayCheer(day.date, todayKey, done, total, events.length);
+    else if (!total && !events.some((e) => e.state !== 'past')) cheer = '오늘은 여유로운 날~ 푹 쉬어 ☁️';
     else if (ratio === 1) cheer = '오늘 할 일 다 끝냈어! 최고야 🎉';
     else if (ratio >= 0.7) cheer = `${left}개만 더 하면 끝! 거의 다 왔어 💪`;
     else if (ratio >= 0.4) cheer = '벌써 절반 가까이 했네! 이 기세로 ✨';
     else if (done > 0) cheer = '좋아, 시작이 반이야! 🌱';
     else cheer = '오늘도 하나씩 해 보자! 🔥';
-    const d = new Date();
     return {
       kind: 'today',
-      title: '오늘의 할 일',
-      sub: `${d.getMonth() + 1}월 ${d.getDate()}일 ${'일월화수목금토'[d.getDay()]}요일`,
+      ...days.dayHead(day.date, todayKey),
       tone: ratio === 1 && total ? 'happy' : 'info',
       progress: { done, total },
       events,
       todos,
-      goals: today.goals || [],
+      goals: day.goals || (today && today.goals) || [],
       cheer,
       ...extra,
     };
+  }
+
+  // 그날 카드 (오늘이면 지금 갖고 있는 것으로)
+  async function dayCard(key) {
+    if (!days.isKey(key) || key === dateKey()) {
+      if (!today) await refresh();
+      return summary();
+    }
+    try {
+      const day = await checkmate.fetchToday(key);
+      return day ? summary({}, day) : loginHint();
+    } catch (e) {
+      return { title: '일정을 못 불러왔어', sub: e.message, tone: 'sad', icon: '😢' };
+    }
   }
 
   function splitGoal(title) {
@@ -771,9 +792,10 @@ export function createAIBackend(host) {
     return row;
   }
 
-  async function todoAction({ id, op, title }) {
+  async function todoAction({ id, op, title, date }) {
     try {
       if (typeof id !== 'string') throw new Error('잘못된 요청이야.');
+      const key = days.isKey(date) ? date : dateKey(); // 보고 있던 카드의 날
       let msg = '';
       if (op === 'done') {
         await checkmate.setTodoDone(id, true);
@@ -785,17 +807,16 @@ export function createAIBackend(host) {
         await checkmate.renameTodo(id, title);
         msg = '이름 바꿨어 ✏️';
       } else if (op === 'tomorrow') {
-        const d = new Date();
-        d.setDate(d.getDate() + 1);
-        await checkmate.moveTodo(id, dateKey(d));
-        msg = '내일로 미뤘어 ➡️';
+        const to = days.shiftDay(key, 1);
+        await checkmate.moveTodo(id, to);
+        msg = `${days.dayLabel(to)}로 미뤘어 ➡️`;
       } else if (op === 'delete') {
         await checkmate.deleteTodo(id);
         msg = '지웠어 🗑️';
       } else throw new Error('모르는 동작이야.');
       await refresh();
-      const card = summary();
-      const allDone = card.kind === 'today' && card.todos.length > 0 && card.todos.every((t) => t.done);
+      const card = await dayCard(key);
+      const allDone = card.kind === 'today' && card.isToday && card.todos.length > 0 && card.todos.every((t) => t.done);
       if (op === 'done') react(allDone ? 'dance' : 'happy');
       return { ok: true, message: allDone ? '오늘 할 일 전부 끝! 최고야 🎉' : msg, card };
     } catch (e) {
@@ -803,11 +824,13 @@ export function createAIBackend(host) {
     }
   }
 
-  async function todoAdd({ title, goalId }) {
+  async function todoAdd({ title, goalId, date }) {
     try {
-      const row = await addTodoAndRefresh(title, goalId, 0);
+      const key = days.isKey(date) ? date : dateKey();
+      const row = await checkmate.addTodo(title, { goalId, date: key });
+      await refresh();
       react('happy');
-      return { ok: true, message: '추가했어! ✍️', card: summary(), added: row.title };
+      return { ok: true, message: '추가했어! ✍️', card: await dayCard(key), added: row.title };
     } catch (e) {
       return { ok: false, message: e.message };
     }
@@ -1381,6 +1404,14 @@ export function createAIBackend(host) {
           logged_in: !!today,
         };
       }
+      case 'get_day': {
+        if (!(await checkmate.currentUser().catch(() => null))) throw new Error('체크메이트에 로그인되어 있지 않아. 설정에서 로그인해야 해.');
+        const start = agent.dayKeyFrom(input.date);
+        const n = Math.min(14, Math.max(1, Math.round(Number(input.days) || 1)));
+        const keys = Array.from({ length: n }, (_, i) => days.shiftDay(start, i));
+        const rows = await Promise.all(keys.map((k) => checkmate.fetchToday(k)));
+        return { days: rows.map((d, i) => agent.dayResult(keys[i], d)) };
+      }
       case 'add_todo': {
         const title = clip(input.title, 100);
         if (!title) throw new Error('title is empty');
@@ -1406,8 +1437,9 @@ export function createAIBackend(host) {
         const id = clip(input.id, 64);
         const op = clip(input.action, 10);
         if (!today) await refresh();
-        const t = today && today.todos.find((x) => x.id === id);
-        if (!t) throw new Error('오늘 할 일 중에 그 id 가 없어 (get_today 로 다시 봐)');
+        // 오늘 것이 아니면 다른 날 할 일 (get_day 로 본 것)
+        const t = (today && today.todos.find((x) => x.id === id)) || (await checkmate.todoInfo(id).catch(() => null));
+        if (!t) throw new Error('그 id 의 할 일이 없어 (get_today / get_day 로 다시 봐)');
         if (op === 'delete' && !agent.DELETE_WORDS.test(said)) throw new Error('사용자가 이번 말에서 지우라고 하지 않았어. 지우기 전에 먼저 물어봐.');
         if (op === 'move') {
           const date = agent.dayKeyFrom(input.date);
@@ -1418,7 +1450,7 @@ export function createAIBackend(host) {
           return { ok: true, moved_to: date };
         }
         if (!['done', 'undone', 'rename', 'delete'].includes(op)) throw new Error('unknown action');
-        const r = await todoAction({ id, op, title: clip(input.title, 100) });
+        const r = await todoAction({ id, op, title: clip(input.title, 100), date: t.date });
         if (!r.ok) throw new Error(r.message);
         acted.todos = true;
         acted.push({ done: `☑️ ${t.title}`, undone: `↩️ ${t.title}`, rename: `✏️ ${clip(input.title, 100)}`, delete: `🗑️ ${t.title}` }[op]);
@@ -1558,6 +1590,12 @@ export function createAIBackend(host) {
         return { text: `오늘은 ${d.getMonth() + 1}월 ${d.getDate()}일 ${'일월화수목금토'[d.getDay()]}요일이야.` };
       }
       case 'today': {
+        if (r.date && r.date !== dateKey()) {
+          const card = await dayCard(r.date);
+          say(card, 20);
+          if (card.kind !== 'today') return { text: card.title, sub: card.sub };
+          return { text: days.dayAnswer(card), sub: '자세한 건 캐릭터 말풍선에 띄웠어 · ‹ › 로 다른 날도 볼 수 있어' };
+        }
         if (!today) await refresh();
         const card = summary();
         say(card, 20);
@@ -1626,7 +1664,7 @@ export function createAIBackend(host) {
           const row = await addTodoAndRefresh(g.title, g.goalId, r.dayOffset);
           react('happy');
           const when = ['오늘', '내일', '모레'][r.dayOffset] || '';
-          if (r.dayOffset === 0) say(summary(), 12);
+          say(r.dayOffset === 0 ? summary() : await dayCard(row.date), 12);
           return { text: `"${row.title}" 추가했어! ✅`, sub: `${when} · ${row.goal} 목표에 넣었어` };
         } catch (e) {
           return { text: '할 일을 못 넣었어 😢', sub: e.message };
@@ -1828,8 +1866,9 @@ export function createAIBackend(host) {
       onXp: (fn) => on('xp', fn),
       stopTimer: toggleFocus,
       cardAction,
-      todoAction: (id, op, title) => todoAction({ id, op, title }),
-      todoAdd: (title, goalId) => todoAdd({ title, goalId }),
+      todoAction: (id, op, title, date) => todoAction({ id, op, title, date }),
+      todoAdd: (title, goalId, date) => todoAdd({ title, goalId, date }),
+      dayCard,
       login: (email, password) => login({ email, password }),
       ask: {
         submit: (text) => answer(String(text || '').slice(0, 300)),

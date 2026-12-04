@@ -21,8 +21,9 @@ contextBridge.exposeInMainWorld('assistant', {
   onOutside: (fn) => ipcRenderer.on('outside-click', () => fn()),
   stopTimer: () => ipcRenderer.send('settings:focus'),
   cardAction: (id) => ipcRenderer.send('card-action', id),
-  todoAction: (id, op, title) => ipcRenderer.invoke('todo:action', { id, op, title }),
-  todoAdd: (title, goalId) => ipcRenderer.invoke('todo:add', { title, goalId }),
+  todoAction: (id, op, title, date) => ipcRenderer.invoke('todo:action', { id, op, title, date }),
+  todoAdd: (title, goalId, date) => ipcRenderer.invoke('todo:add', { title, goalId, date }),
+  dayCard: (date) => ipcRenderer.invoke('card:day', date),
   ask: {
     submit: (text) => ipcRenderer.invoke('ask:submit', text),
     screen: (req) => ipcRenderer.invoke('ask:screen', req),

@@ -503,7 +503,28 @@ let cardExpanded = false;
 
 function drawCard(card, seconds, expanded = false) {
   cardExpanded = expanded;
-  renderCard(bubble, card, { seconds, expanded, onMore: expandCard, onAction: cardAction, onTodo: openTodoMenu, onAdd: openAddForm, onClose: closeCard });
+  renderCard(bubble, card, { seconds, expanded, onMore: expandCard, onAction: cardAction, onTodo: openTodoMenu, onAdd: openAddForm, onClose: closeCard, onDay: showDay });
+}
+
+// ---------- 다른 날 보기 (카드 머리의 ‹ ›) ----------
+let dayBusy = false;
+async function showDay(key) {
+  if (dayBusy || !api.dayCard) return;
+  dayBusy = true;
+  holdBubble();
+  activity();
+  bubble.classList.add('loading');
+  const card = await api.dayCard(key).catch(() => null);
+  dayBusy = false;
+  bubble.classList.remove('loading');
+  if (card) {
+    currentCard = card;
+    drawCard(card, 25, false);
+    bubble.classList.remove('hidden');
+  }
+  bubble.classList.remove('paused');
+  showFor(25);
+  requestAnimationFrame(updateShape);
 }
 
 // ---------- 할 일 추가 (카드 맨 아래 '＋ 할 일 추가') ----------
@@ -553,7 +574,7 @@ function openAddForm(sec, addBtn, goals) {
     if (!title || busy) return;
     busy = true;
     form.classList.add('busy');
-    const r = await api.todoAdd(title, addGoalId);
+    const r = await api.todoAdd(title, addGoalId, currentCard && currentCard.date);
     busy = false;
     form.classList.remove('busy');
     if (!r.ok) {
@@ -626,7 +647,7 @@ async function runTodo(t, op, title) {
   todoBusy = true;
   const menu = bubble.querySelector('.t-menu');
   if (menu) menu.classList.add('busy');
-  const r = await api.todoAction(t.id, op, title);
+  const r = await api.todoAction(t.id, op, title, currentCard && currentCard.date);
   todoBusy = false;
   if (!r.ok) {
     if (menu) {
@@ -673,7 +694,7 @@ function openTodoMenu(t, row) {
     menu.replaceChildren(
       t.done ? btn('↩️ 완료 취소', '', () => runTodo(t, 'undone')) : btn('✅ 완료', 'primary', () => runTodo(t, 'done')),
       btn('✏️ 수정', '', showEdit),
-      btn('➡️ 내일로', '', () => runTodo(t, 'tomorrow')),
+      btn(currentCard && currentCard.isToday === false ? '➡️ 다음 날로' : '➡️ 내일로', '', () => runTodo(t, 'tomorrow')),
       btn('🗑️', 'danger', showDelete),
     );
   };
