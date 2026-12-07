@@ -802,7 +802,11 @@ function hideBubble() {
   currentCard = null;
   setTimeout(updateShape, 250); // 사라지는 애니메이션이 끝난 뒤 잘라 낸다
 }
-bubble.addEventListener('click', hideBubble);
+// 짧은 말풍선은 누르면 닫고, 할 일·브리핑 같은 큰 카드는 안쪽을 눌러도 안 닫는다 (✕ 나 바깥 누르기로 닫기)
+bubble.addEventListener('click', () => {
+  if (bubble.classList.contains('wide')) return;
+  hideBubble();
+});
 
 // ✕ 버튼: '끄기' 버튼이 있는 카드(알람)면 끄기와 같게 처리
 function closeCard() {
