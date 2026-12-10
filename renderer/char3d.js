@@ -884,6 +884,7 @@ export function createCharacter3D(canvas) {
   // (예전엔 그릴 게 없어도 화면이 바뀔 때마다(초당 60~120번) 깨어나서 확인만 하느라 CPU·GPU 를 썼다)
   let rafPending = false;
   let sleepTimer = null;
+  let paused = false; // 집에 들어가 있는 동안 그리기 멈춤
   function frameSoon() {
     if (rafPending) return;
     rafPending = true;
@@ -908,7 +909,7 @@ export function createCharacter3D(canvas) {
 
   function tick() {
     rafPending = false;
-    if (!current || document.hidden) {
+    if (!current || document.hidden || paused) {
       // 숨어 있는 동안엔 가끔만 확인 (보이면 다시 그린다)
       sleepTimer = setTimeout(() => {
         sleepTimer = null;
@@ -1140,6 +1141,11 @@ export function createCharacter3D(canvas) {
   return {
     setType,
     setAccessory,
+    // 집에 들어가 있는 동안은 안 그린다 (나오면 다시)
+    setPaused(v) {
+      paused = !!v;
+      if (!paused) wake();
+    },
     // 캔버스 기준 커서 위치(px)
     // close: 손가락처럼 캐릭터 바로 앞에서 움직일 때 → 조금만 움직여도 확실히 따라보게
     lookAt(px, py, close = false) {

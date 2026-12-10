@@ -24,6 +24,11 @@ contextBridge.exposeInMainWorld('assistant', {
   todoAction: (id, op, title, date) => ipcRenderer.invoke('todo:action', { id, op, title, date }),
   todoAdd: (title, goalId, date) => ipcRenderer.invoke('todo:add', { title, goalId, date }),
   dayCard: (date) => ipcRenderer.invoke('card:day', date),
+  // 집 모드: 집에 들어가면 창을 숨기고, Ctrl+Alt+B 로 다시 부른다
+  homeGet: () => ipcRenderer.invoke('home:get'),
+  onHome: (fn) => ipcRenderer.on('home', (_e, c) => fn(c)),
+  homeState: (st) => ipcRenderer.send('home:state', st),
+  homeHint: 'Ctrl+Alt+B 로 불러 줘!',
   ask: {
     submit: (text) => ipcRenderer.invoke('ask:submit', text),
     screen: (req) => ipcRenderer.invoke('ask:screen', req),

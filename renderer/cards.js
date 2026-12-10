@@ -136,6 +136,9 @@ function renderToday(card, expanded, onMore, onTodo, onAdd, onAction, onDay) {
       row.append(box);
       const txt = el('div', 't-todo-main');
       txt.append(el('div', 't-todo-title', t.title));
+      // 메모는 첫 줄만 짧게 (길면 … 으로)
+      const memo = (t.memo || '').split(/\r?\n/).map((x) => x.trim()).find(Boolean);
+      if (memo) txt.append(el('div', 't-todo-memo', memo));
       if (t.goal && expanded) txt.append(el('div', 't-todo-goal', t.goal));
       row.append(txt);
       if (t.time) row.append(el('div', 't-time', `⏰ ${t.time}`));

@@ -126,6 +126,8 @@ function render(s) {
   $('placeName').textContent = s.place ? s.place.name : '서울';
   $('placeName').title = s.place ? `${s.place.admin || ''} ${s.place.name}`.trim() : '';
   $('briefing').checked = !!s.briefing;
+  $('homeMode').checked = !!s.homeMode;
+  if (s.homeHint) $('homeHint').textContent = s.homeHint;
   $('rainAlert').checked = !!s.rainAlert;
   $('focusGuard').checked = !!s.focusGuard;
 
@@ -447,7 +449,7 @@ $('placeForm').addEventListener('submit', async (e) => {
     ),
   );
 });
-for (const key of ['briefing', 'rainAlert', 'focusGuard']) {
+for (const key of ['briefing', 'rainAlert', 'focusGuard', 'homeMode']) {
   $(key).addEventListener('change', (e) => api.settings.toggle(key, e.target.checked));
 }
 $('briefNow').addEventListener('click', () => api.settings.brief());

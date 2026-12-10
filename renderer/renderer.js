@@ -1,5 +1,6 @@
 import { createCharacter3D } from './char3d.js';
 import { renderCard } from './cards.js';
+import { createHome } from './home.js';
 
 const api = window.assistant;
 const stage = document.getElementById('stage');
@@ -10,6 +11,17 @@ const emotes = document.getElementById('emotes');
 
 const char3d = createCharacter3D(canvas);
 let mode = '3d';
+
+// 집 모드 (평소엔 집에 들어가 있다가 부르면 나온다) — 컴퓨터는 집째 숨고, 폰은 작은 집이 남는다
+const home = createHome({
+  stage,
+  char3d,
+  keepHouse: !!api.homeKeepsHouse,
+  onState: (st) => {
+    if (api.homeState) api.homeState(st);
+  },
+  onChange: () => requestAnimationFrame(updateShape),
+});
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
@@ -24,7 +36,11 @@ function updateShape() {
   const s = stage.getBoundingClientRect();
   const rects = [];
   const b = mode === '3d' ? char3d.bounds(0) : null;
-  if (b) {
+  const hr = home.houseRect();
+  if (hr) rects.push(hr);
+  if (!home.showsChar()) {
+    // 집 안: 캐릭터 자리는 비운다
+  } else if (b) {
     const x = Math.max(0, b.x);
     const y = b.y; // 위로는 무대 밖(말풍선 쪽)까지 허용
     rects.push({
@@ -352,11 +368,12 @@ function onCursor(x, y, touch = false) {
 // 손가락·펜으로 만지는 동안은 시스템 커서 위치가 늦거나 안 바뀌어서, 화면이 받은 터치 위치를 바로 쓴다.
 let touchLookAt = 0;
 api.onCursor(({ x, y }) => {
+  if (!home.isOut()) return;
   if (performance.now() - touchLookAt < 1200) return;
   onCursor(x, y);
 });
 function touchLook(e) {
-  if (e.pointerType === 'mouse') return;
+  if (e.pointerType === 'mouse' || !home.isOut()) return;
   touchLookAt = performance.now();
   onCursor(e.clientX, e.clientY, true);
 }
@@ -389,6 +406,7 @@ function stopPress() {
 
 stage.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
+  if (!home.isOut() && !(home.state() === 'in' && home.keepHouse && home.houseEl.contains(e.target))) return;
   activity();
   dragging = true;
   moved = false;
@@ -405,7 +423,7 @@ stage.addEventListener('pointerdown', (e) => {
   // 꾹 누르기 → 애교, 계속 누르고 있으면 다음 애교
   stopPress();
   pressTimer = setTimeout(() => {
-    if (!dragging || moved) return;
+    if (!dragging || moved || !home.isOut()) return;
     longPressed = true;
     char3d.squish();
     doAegyo();
@@ -471,13 +489,17 @@ function endDrag(e) {
   document.body.classList.remove('grab');
   if (stage.hasPointerCapture(e.pointerId)) stage.releasePointerCapture(e.pointerId);
   api.dragEnd();
-  if (moved) {
+  if (moved && !home.isOut()) {
+    requestAnimationFrame(updateShape);
+  } else if (moved) {
     char3d.setHeld(false);
     if (shake.flips >= 4) react.dizzy();
     else react.dropped();
     requestAnimationFrame(updateShape);
   } else if (longPressed) {
     // 애교를 부렸으면 설정 창은 열지 않는다
+  } else if (e.type === 'pointerup' && !home.isOut()) {
+    comeOutNow(); // 작은 집을 톡 → 문 열고 나온다
   } else if (e.type === 'pointerup') {
     react.tap();
     api.clicked();
@@ -489,7 +511,7 @@ stage.addEventListener('pointercancel', endDrag);
 stage.addEventListener('contextmenu', (e) => {
   e.preventDefault();
   // 터치를 길게 누르면 생기는 메뉴는 무시 (설정 창으로 충분)
-  if (e.pointerType === 'touch' || dragging) return;
+  if (e.pointerType === 'touch' || dragging || !home.isOut()) return;
   api.showMenu();
 });
 
@@ -800,6 +822,7 @@ function hideBubble() {
   bubble.classList.add('hidden');
   bubbleOpen = false;
   currentCard = null;
+  lastActive = performance.now();
   setTimeout(updateShape, 250); // 사라지는 애니메이션이 끝난 뒤 잘라 낸다
 }
 // 짧은 말풍선은 누르면 닫고, 할 일·브리핑 같은 큰 카드는 안쪽을 눌러도 안 닫는다 (✕ 나 바깥 누르기로 닫기)
@@ -855,6 +878,7 @@ function readSeconds(card) {
 const needsAnswer = (card) => !!card.ring || (card.actions || []).length > 0;
 
 api.onSay(({ card, seconds: asked = 8 }) => {
+  if (!home.isOut()) comeOutNow();
   const seconds = needsAnswer(card) ? asked : Math.min(Math.max(asked, 6), readSeconds(card));
   if (sleeping) setSleeping(false);
   activity();
@@ -894,6 +918,7 @@ stage.addEventListener(
   'wheel',
   (e) => {
     e.preventDefault();
+    if (!home.isOut()) return;
     const t = performance.now();
     if (t - wheelAt < 90) return; // 휠 한 칸에 한 번만
     wheelAt = t;
@@ -958,7 +983,7 @@ function namedReact(name) {
   fn();
   return true;
 }
-api.onReact((name) => namedReact(name));
+api.onReact((name) => home.isOut() && namedReact(name));
 
 // ======================================================================
 // 타이머 표시 (캐릭터 아래 작은 알약)
@@ -1036,3 +1061,52 @@ api.onCharacter((c) => {
   }
   requestAnimationFrame(() => requestAnimationFrame(updateShape));
 });
+
+// ======================================================================
+// 집 모드: 한동안 안 쓰면 집에 쏙 들어가고, 부르면 문 열고 나온다
+// - 컴퓨터: 집에 들어가면 창이 숨는다 → Ctrl+Alt+B (또는 알림)로 다시 나온다
+// - 폰: 작은 집만 남는다 → 집을 누르면 나온다
+// ======================================================================
+const HOME_AFTER_MS = 15 * 1000;
+let homeOn = false;
+
+function comeOutNow() {
+  activity();
+  home.comeOut();
+}
+
+function goHome() {
+  if (!home.isOut() && home.state() !== 'coming') return;
+  if (bubbleOpen && !(currentCard && currentCard.ring)) hideBubble();
+  if (bubbleOpen) return; // 울리는 알람은 끄기 전엔 안 들어간다
+  closeTodoMenu();
+  // 처음 몇 번은 어떻게 다시 부르는지 알려 준다
+  const tips = Number(localStorage.getItem('homeTips') || 0);
+  if (tips < 3 && api.homeHint) {
+    localStorage.setItem('homeTips', String(tips + 1));
+    say(api.homeHint);
+  }
+  home.goIn();
+}
+
+function applyHome(c) {
+  if (!c) return;
+  if ('enabled' in c) {
+    homeOn = !!c.enabled;
+    if (!homeOn) home.comeOut();
+  }
+  if (c.cmd === 'out') comeOutNow();
+  else if (c.cmd === 'in') goHome();
+  else if (c.cmd === 'toggle') (home.isOut() || home.state() === 'coming' ? goHome() : comeOutNow());
+  else if (c.cmd === 'in-now') home.goIn({ instant: true });
+}
+if (api.homeGet) api.homeGet().then(applyHome).catch(() => {});
+if (api.onHome) api.onHome(applyHome);
+
+setInterval(() => {
+  if (!homeOn || !home.isOut() || dragging || bubbleOpen || ringTimer) return;
+  if (document.querySelector('.t-menu, .t-addform')) return; // 할 일 고치는 중
+  if (performance.now() - lastActive > HOME_AFTER_MS) goHome();
+}, 1000);
+
+window.__home = { home, goHome, comeOutNow, applyHome, on: () => homeOn, idle: () => (lastActive = -1e9) }; // 시험용

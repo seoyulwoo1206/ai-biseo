@@ -125,6 +125,48 @@ function say(msg, seconds = 8) {
   win.webContents.send('say', { card, seconds });
 }
 
+// ---------- 집 모드 ----------
+// 한동안 안 쓰면 캐릭터가 집에 쏙 들어가고(화면이 알려 줌) → 창을 숨긴다.
+// Ctrl+Alt+B 또는 할 말(알림·카드)이 생기면 창을 다시 띄우고 문 열고 나온다.
+const HOME_KEY = 'Control+Alt+B';
+let homeIn = false;
+const homeMode = () => loadConfig().homeMode !== false;
+
+function showCharWindow() {
+  const [x, y] = win.getPosition();
+  const p = keepOnScreen(x, y);
+  if (p.x !== x || p.y !== y) win.setPosition(p.x, p.y);
+  win.showInactive();
+  win.setAlwaysOnTop(true, 'screen-saver');
+}
+function summon() {
+  if (!win || win.isDestroyed()) return;
+  if (homeIn || !win.isVisible()) showCharWindow();
+  homeIn = false;
+  win.webContents.send('home', { cmd: 'out' });
+}
+function toggleHome() {
+  if (!win || win.isDestroyed()) return;
+  if (homeIn || !win.isVisible()) summon();
+  else win.webContents.send('home', { cmd: 'in' });
+}
+ipcMain.handle('home:get', () => ({ enabled: homeMode() }));
+ipcMain.on('home:state', (_e, st) => {
+  if (!win || win.isDestroyed()) return;
+  if (st === 'in') {
+    homeIn = true;
+    win.hide();
+    log('집에 들어감');
+    return;
+  }
+  if (st !== 'coming') return;
+  // 화면이 스스로 나오는 중 (할 말이 생김): 숨어 있던 창을 띄운다. 잠금·절전 중이면 돌아올 때 띄운다.
+  homeIn = false;
+  if (win.isVisible()) return;
+  if (isResting()) rest.hid = true;
+  else showCharWindow();
+});
+
 // ---------- 쉬기 (배터리 아끼기) ----------
 // 화면 잠금 · 절전 · 10분 넘게 아무것도 안 만지면 캐릭터 창을 숨긴다.
 // 창이 숨으면 3D 그리기와 커서 따라가기가 아예 멈춘다 (알람·일정 시계는 계속 돈다).
@@ -145,8 +187,10 @@ function applyRest(why) {
   }
   if (!rest.hid) return;
   rest.hid = false;
-  win.showInactive();
-  win.setAlwaysOnTop(true, 'screen-saver');
+  if (!homeIn) {
+    win.showInactive();
+    win.setAlwaysOnTop(true, 'screen-saver');
+  }
   log('쉬기 끝', why);
   if (rest.missed.length) {
     const list = rest.missed.splice(0);
@@ -564,6 +608,7 @@ function summary(extra = {}, day = today) {
     title: t.title,
     time: t.remindAt ? hhmm(t.remindAt) : '',
     done: t.done,
+    memo: t.memo || '',
     color: t.color,
     goal: t.goal,
   }));
@@ -671,6 +716,8 @@ async function settingsState() {
     timer: timerState(),
     place: placeConfig(),
     briefing: loadConfig().briefing !== false,
+    homeMode: homeMode(),
+    homeHint: 'Ctrl+Alt+B 로 부르기',
     rainAlert: loadConfig().rainAlert !== false,
     focusGuard: loadConfig().focusGuard !== false,
     focusMinutes: focusMinutes(),
@@ -836,9 +883,13 @@ ipcMain.on('settings:place', (_e, p) => {
   pushSettings();
 });
 ipcMain.on('settings:toggle', (_e, { key, on }) => {
-  if (!['briefing', 'rainAlert', 'focusGuard'].includes(key)) return;
+  if (!['briefing', 'rainAlert', 'focusGuard', 'homeMode'].includes(key)) return;
   saveConfig({ [key]: !!on });
   pushSettings();
+  if (key === 'homeMode' && win && !win.isDestroyed()) {
+    win.webContents.send('home', { enabled: !!on });
+    if (!on && homeIn) summon();
+  }
 });
 ipcMain.on('settings:brief', () => {
   closeSettings();
@@ -1076,7 +1127,7 @@ async function bridgeTool(name, args, client) {
         now: new Date().toLocaleString('ko-KR', { dateStyle: 'full', timeStyle: 'short' }),
         checkmate: !user ? 'not logged in — ask the user to log in from the assistant settings' : today ? 'ok' : `error: ${lastError || 'unknown'}`,
         events: today ? today.events.map((e) => ({ title: e.title, start: e.start, end: e.end })) : [],
-        todos: today ? today.todos.map((x) => ({ id: x.id, title: x.title, done: x.done, goal: x.goal || null, remind_at: x.remindAt ? hhmm(x.remindAt) : null })) : [],
+        todos: today ? today.todos.map((x) => ({ id: x.id, title: x.title, done: x.done, goal: x.goal || null, memo: x.memo || undefined, remind_at: x.remindAt ? hhmm(x.remindAt) : null })) : [],
         goals: today ? (today.goals || []).map((g) => g.name) : [],
         d_days: today ? (today.dDays || []).map((d) => ({ title: d.title, date: d.date, days_left: d.days })) : [],
         timer: t ? { mode: t.mode, minutes_left: Math.ceil(t.left / 60), total_minutes: Math.round(t.total / 60) } : null,
@@ -3154,6 +3205,54 @@ async function agentSelfTest(wait) {
 }
 
 // 다른 날 보기 시험: 가짜 체크메이트로 "내일 할 일", 카드 ‹ › 넘기기, 다른 날 할 일 고치기, AI 의 get_day
+async function homeSelfTest(wait, shotDir) {
+  const js = (c) => win.webContents.executeJavaScript(c);
+  const snap = async (name) => shotDir && win.isVisible() && fs.writeFileSync(path.join(shotDir, name), (await win.webContents.capturePage()).toPNG());
+  const st = async () => ({ visible: win.isVisible(), homeIn, state: await js('document.getElementById("stage").dataset.home'), house: await js('document.getElementById("house").className'), bubble: await js('document.getElementById("bubble").className') });
+  await js('document.querySelector("#bubble .b-close")?.click()');
+  await wait(600);
+  console.log('SELFTEST home start:', JSON.stringify(await st()), 'enabled', await js('window.__home.on()'));
+
+  // 1) 단축키 → 집에 들어가기 (중간 장면 찍기)
+  toggleHome();
+  for (const [ms, name] of [[250, 'home-in-1.png'], [450, 'home-in-2.png'], [350, 'home-in-3.png'], [300, 'home-in-4.png']]) {
+    await wait(ms);
+    await snap(name);
+  }
+  await wait(1200);
+  console.log('SELFTEST home after go-in:', JSON.stringify(await st()));
+
+  // 2) 단축키 → 다시 나오기
+  toggleHome();
+  for (const [ms, name] of [[300, 'home-out-1.png'], [300, 'home-out-2.png'], [400, 'home-out-3.png']]) {
+    await wait(ms);
+    await snap(name);
+  }
+  await wait(1200);
+  console.log('SELFTEST home after come-out:', JSON.stringify(await st()));
+
+  // 3) 한동안 안 쓰면 스스로 들어가기
+  await js('window.__home.idle()');
+  await wait(3500);
+  console.log('SELFTEST home after idle:', JSON.stringify(await st()));
+
+  // 4) 집에 있을 때 알림 → 창이 다시 뜨고 나와서 말풍선
+  say({ title: '10분 뒤 영어 학원!', tone: 'alert', icon: '⏰' }, 10);
+  await wait(2200);
+  console.log('SELFTEST home after alert:', JSON.stringify(await st()), 'text', JSON.stringify(await js('document.getElementById("bubble").innerText.slice(0, 20)')));
+  await snap('home-alert.png');
+
+  // 5) 설정에서 끄면 안 들어간다
+  ipcMain.emit('settings:toggle', {}, { key: 'homeMode', on: false });
+  await wait(300);
+  await js('document.querySelector("#bubble .b-close")?.click(); window.__home.idle()');
+  await wait(3000);
+  console.log('SELFTEST home off + idle:', JSON.stringify(await st()), 'enabled', await js('window.__home.on()'));
+  ipcMain.emit('settings:toggle', {}, { key: 'homeMode', on: true });
+  await wait(300);
+  console.log('SELFTEST home re-enabled:', await js('window.__home.on()'));
+}
+
 async function daySelfTest(wait, shotDir) {
   const js = (c) => win.webContents.executeJavaScript(c);
   const snap = async (name) => shotDir && fs.writeFileSync(path.join(shotDir, name), (await win.webContents.capturePage()).toPNG());
@@ -3596,6 +3695,13 @@ function selfTest() {
     // AI_AGENTTEST=1 : 물어보기 AI 가 도구로 비서 기능을 직접 쓰는지 (가짜 Claude 로) 시험하고 끝낸다
     if (process.env.AI_AGENTTEST) {
       await agentSelfTest(wait).catch((e) => console.log('SELFTEST agent crashed:', e.stack));
+      app.quit();
+      return;
+    }
+    // AI_HOMETEST=1 : 집 모드(집에 들어가기·나오기)만 시험하고 끝낸다
+    if (process.env.AI_HOMETEST) {
+      await wait(2500);
+      await homeSelfTest(wait, process.env.AI_SELFTEST_SHOT).catch((e) => console.log('SELFTEST home crashed:', e.stack));
       app.quit();
       return;
     }
@@ -4372,8 +4478,7 @@ if (!app.requestSingleInstanceLock()) {
     const [x, y] = win.getPosition();
     const p = keepOnScreen(x, y);
     if (p.x !== x || p.y !== y) win.setPosition(p.x, p.y);
-    win.showInactive();
-    win.setAlwaysOnTop(true, 'screen-saver');
+    summon();
     say({ title: '나 여기 있어!', sub: '누르면 설정, 꾹 누르면 애교', tone: 'happy', icon: '🙋', react: 'wave' }, 5);
   });
 
@@ -4444,6 +4549,8 @@ if (!app.requestSingleInstanceLock()) {
     setInterval(tickHealth, 30 * 1000);
     // 어디서든 Ctrl+Shift+Space 로 물어보기 창
     globalShortcut.register('Control+Shift+Space', toggleAsk);
+    // 어디서든 Ctrl+Alt+B 로 집에서 부르기 / 다시 들여보내기
+    if (!globalShortcut.register(HOME_KEY, toggleHome)) log('단축키 등록 실패', HOME_KEY);
     setTimeout(checkSavedKeys, 6000);
     startBridge(); // 다른 AI 앱(Claude 등) 연결 다리
     setTimeout(startRemote, 3000); // ChatGPT·폰에서 오는 원격 부탁 듣기

@@ -90,7 +90,7 @@ const checkmate = {
     const date = days.isKey(day) ? day : today;
     const [ev, td, gl, dd] = await Promise.all([
       client().from('day_events').select('id,title,start_time,end_time').eq('user_id', user.id).eq('date', date),
-      client().from('todos').select('id,title,done,remind_at,goal_id').eq('user_id', user.id).eq('date', date).order('position'),
+      client().from('todos').select('id,title,done,remind_at,goal_id,memo').eq('user_id', user.id).eq('date', date).order('position'),
       client().from('goals').select('id,name,color,sort_order,archived_at').eq('user_id', user.id).order('sort_order').order('created_at'),
       client().from('d_days').select('id,title,date,emoji,pinned').gte('date', today).order('date').limit(6),
     ]);
@@ -107,6 +107,7 @@ const checkmate = {
           id: t.id,
           title: t.title,
           done: t.done,
+          memo: (t.memo || '').trim(),
           remindAt: t.remind_at ? new Date(t.remind_at) : null,
           goal: g ? g.name : '',
           color: g ? g.color : null,
@@ -734,7 +735,7 @@ export function createAIBackend(host) {
       }
       return { time: e.start || '종일', end: e.end, title: e.title, state, inMin };
     });
-    const todos = day.todos.map((t) => ({ id: t.id, title: t.title, time: t.remindAt ? hhmm(t.remindAt) : '', done: t.done, color: t.color, goal: t.goal }));
+    const todos = day.todos.map((t) => ({ id: t.id, title: t.title, time: t.remindAt ? hhmm(t.remindAt) : '', done: t.done, memo: t.memo || '', color: t.color, goal: t.goal }));
     const done = todos.filter((t) => t.done).length;
     const total = todos.length;
     const ratio = total ? done / total : 1;
@@ -1396,7 +1397,7 @@ export function createAIBackend(host) {
       case 'get_today': {
         await refresh();
         return {
-          todos: today ? today.todos.map((x) => ({ id: x.id, title: x.title, done: x.done, goal: x.goal || null })) : [],
+          todos: today ? today.todos.map((x) => ({ id: x.id, title: x.title, done: x.done, goal: x.goal || null, memo: x.memo || undefined })) : [],
           events: today ? today.events.map((e) => ({ title: e.title, start: e.start, end: e.end })) : [],
           goals: today ? (today.goals || []).map((g) => g.name) : [],
           reminders: loadAlarms().filter((a) => a.at > Date.now()).map((a) => ({ id: a.id, kind: a.kind, what: a.what, when: whenText(a.at) })),
@@ -1786,6 +1787,8 @@ export function createAIBackend(host) {
       timer: timerState(),
       place: placeConfig(),
       briefing: loadConfig().briefing !== false,
+      homeMode: loadConfig().homeMode !== false,
+      homeHint: '집을 누르면 나와요',
       rainAlert: loadConfig().rainAlert !== false,
       focusGuard: false,
       focusMinutes: focusMinutes(),
@@ -1861,6 +1864,11 @@ export function createAIBackend(host) {
       onSize: (fn) => on('size', fn),
       resizeBy: (step) => setSize(sizeScale() + (step > 0 ? 0.1 : -0.1)),
       onSay: (fn) => on('say', fn),
+      // 집 모드: 폰은 작은 집이 남고, 집을 누르면 나온다
+      homeKeepsHouse: true,
+      homeGet: () => Promise.resolve({ enabled: loadConfig().homeMode !== false }),
+      onHome: (fn) => on('home', fn),
+      homeHint: '부를 땐 집을 톡!',
       onReact: (fn) => on('react', fn),
       onTimer: (fn) => on('timer', fn),
       onXp: (fn) => on('xp', fn),
@@ -1984,9 +1992,10 @@ export function createAIBackend(host) {
             setTimeout(pushSettings, 600);
             return;
           }
-          if (!['briefing', 'rainAlert'].includes(key)) return;
+          if (!['briefing', 'rainAlert', 'homeMode'].includes(key)) return;
           saveConfig({ [key]: !!v });
           pushSettings();
+          if (key === 'homeMode') emit('home', { enabled: !!v });
         },
         brief: () => {
           closeSheet('settings');
