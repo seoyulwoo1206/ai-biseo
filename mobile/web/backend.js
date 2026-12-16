@@ -12,6 +12,7 @@ import school from '../../lib/school.js';
 import shared from '../../lib/shared.js';
 import agent from '../../lib/agent.js';
 import days from '../../lib/days.js';
+import chatLib from '../../lib/chat.js';
 
 /* global CHECKMATE_URL, CHECKMATE_KEY */
 
@@ -336,6 +337,23 @@ const claude = {
     }
     writeJSON('key.claude', key);
     return { model: this.DEFAULT_MODEL };
+  },
+  // 수다 모드: Haiku 로 빠르게 (도구·검색 없이, 짧게)
+  async chat(text, { history = [], system = '' } = {}) {
+    const key = this.key();
+    if (!key) throw new Error('NO_KEY');
+    const messages = [
+      ...history.slice(-12).map((h) => ({ role: h.role === 'model' ? 'assistant' : 'user', content: String(h.text).slice(0, 2000) })),
+      { role: 'user', content: String(text).slice(0, 2000) },
+    ];
+    try {
+      const api = new Anthropic({ apiKey: key, timeout: 20 * 1000, maxRetries: 1, dangerouslyAllowBrowser: true });
+      const res = await api.messages.create({ model: 'claude-haiku-5-5', max_tokens: 400, system, messages });
+      if (res.stop_reason === 'refusal') return { text: '음 그 얘긴 좀 어렵다 ㅋㅋ 다른 얘기 하자!' };
+      return { text: res.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim() };
+    } catch (e) {
+      throw new Error(this.friendlyError(e));
+    }
   },
   async ask(question, { history = [], system = '', model = this.DEFAULT_MODEL, tools: extra = [], runTool = null } = {}) {
     const key = this.key();
@@ -1570,7 +1588,32 @@ export function createAIBackend(host) {
 
   const timeText = (d = new Date()) => `${d.getHours() < 12 ? '오전' : '오후'} ${d.getHours() % 12 || 12}시 ${d.getMinutes()}분`;
 
+  // 수다 모드: 주제를 정하면 Haiku 랑 빠르게 스몰토크 (lib/chat.js, PC 와 같은 것)
+  const NOT_CMD_IN_CHAT = new Set(['weather', 'meal', 'timetable']);
+  const chatMode = chatLib.createChat({
+    where: '휴대폰 화면',
+    reply: async (text, history, system) => {
+      const cfg = aiConfig();
+      if (cfg.provider === 'shared' && !shared.hasKey()) await shared.refresh();
+      const p = PROVIDERS[cfg.provider] ? cfg.provider : 'gemini';
+      if (!PROVIDERS[p].mod.hasKey()) throw new Error('NO_AI');
+      react('nod');
+      const r = p === 'gemini' ? await gemini.ask(text, { history, system }) : await PROVIDERS[p].mod.chat(text, { history, system });
+      react('happy');
+      return { ...r, text: tidy(r.text || '').replace(/\*\*/g, '') };
+    },
+    isCommand: (t) => {
+      const r = intent.parse(t);
+      return agent.fastPath(r, t) && !NOT_CMD_IN_CHAT.has(r.type);
+    },
+    charName: () => charName(),
+  });
+
   async function answer(input) {
+    {
+      const chatted = await chatMode.turn(input);
+      if (chatted) return chatted;
+    }
     // Claude·공용 Haiku: 짧고 분명한 말 말고는 AI 가 알아듣고 도구로 직접 한다 (PC 와 같은 규칙)
     {
       const r0 = intent.parse(input);
@@ -1755,6 +1798,7 @@ export function createAIBackend(host) {
             '• 30분 뒤에 빨래 알려줘 / 내일 아침 7시에 깨워줘',
             '• 알람 뭐 있어 / 알람 다 꺼',
             native ? '• 카톡 열어줘 / 유튜브 틀어줘' : '• 유튜브 열어줘 / 네이버 열어줘',
+            '• 공룡 얘기하자 / 요즘 노래로 수다 떨자 (그만 하면 끝)',
             '• 날씨 어때 / 내일 날씨 / 우산 필요해? / 브리핑 해줘',
             '• 수학 숙제 추가해줘 / 내일 영어 단어 할 일 추가',
             '• 블랙홀이 뭐야 / 세종대왕 누구야 (위키백과)',

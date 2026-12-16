@@ -2347,6 +2347,23 @@ async function sharedReady() {
   if (aiConfig().provider === 'shared' && !shared.hasKey()) await shared.refresh();
 }
 
+// 수다 모드: 주제를 정하면 Haiku 랑 빠르게 스몰토크 (lib/chat.js)
+const NOT_CMD_IN_CHAT = new Set(['weather', 'meal', 'timetable']); // "날씨 좋다" 같은 건 수다로
+const chatMode = require('./lib/chat').createChat({
+  reply: async (text, history, system) => {
+    await sharedReady();
+    react('nod');
+    const r = await ai.chat(aiConfig(), text, history, system);
+    react('happy');
+    return r;
+  },
+  isCommand: (t) => {
+    const r = intent.parse(t);
+    return fastPath(r, t) && !NOT_CMD_IN_CHAT.has(r.type);
+  },
+  charName: () => charName(),
+});
+
 async function askAI(question, { act = false } = {}) {
   await sharedReady();
   const st = ai.status(aiConfig());
@@ -2504,6 +2521,8 @@ function checkSavedKeys() {
 
 // 물어본 말 처리 → 대답 { text, sub, buttons }
 async function answer(input) {
+  const chatted = await chatMode.turn(input);
+  if (chatted) return chatted;
   const r = intent.parse(input);
   // Claude·공용 Haiku: 짧고 분명한 말 말고는 AI 가 알아듣고 도구로 직접 한다 (패턴은 복잡한 말을 자주 틀려서)
   if (ai.canAct(aiConfig().provider) && !fastPath(r, input)) {
@@ -2702,6 +2721,7 @@ async function answer(input) {
           '• 30분 뒤에 빨래 알려줘 / 내일 아침 7시에 깨워줘',
           '• 알람 뭐 있어 / 알람 다 꺼',
           '• 카톡 열어줘 / 크롬 켜 / 유튜브 틀어줘',
+          '• 공룡 얘기하자 / 요즘 노래로 수다 떨자 (그만 하면 끝)',
           '• 날씨 어때 / 내일 날씨 / 우산 필요해? / 브리핑 해줘',
           '• 오늘 점심 뭐야 / 내일 급식 / 시간표 / 다음 수업 뭐야',
           '• 수학 숙제 추가해줘 / 내일 영어 단어 할 일 추가',
@@ -3695,6 +3715,19 @@ function selfTest() {
     // AI_AGENTTEST=1 : 물어보기 AI 가 도구로 비서 기능을 직접 쓰는지 (가짜 Claude 로) 시험하고 끝낸다
     if (process.env.AI_AGENTTEST) {
       await agentSelfTest(wait).catch((e) => console.log('SELFTEST agent crashed:', e.stack));
+      app.quit();
+      return;
+    }
+    // AI_CHATTEST=1 : 수다 모드만 시험하고 끝낸다 (진짜 AI 로 몇 마디)
+    if (process.env.AI_CHATTEST) {
+      await wait(2500);
+      console.log('SELFTEST chat provider:', aiConfig().provider, 'ready', ai.status(aiConfig()).ready);
+      for (const q of ['공룡 얘기하자', '난 티라노가 제일 좋아', '10분 타이머', '근데 공룡은 왜 멸종했어?', '그만', '수다 떨자', '고양이', '그만']) {
+        const t0 = Date.now();
+        const r = await answer(q).catch((e) => ({ text: 'ERR ' + e.message }));
+        console.log('SELFTEST chat', JSON.stringify(q), `${Date.now() - t0}ms`, JSON.stringify({ text: r.text, sub: r.sub, chat: !!r.chat }));
+      }
+      stopTimer(false);
       app.quit();
       return;
     }

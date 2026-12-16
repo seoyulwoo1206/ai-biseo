@@ -84,13 +84,15 @@ async function askHaiku(body) {
   const extra = clientTools(body.tools);
   const effort = ['low', 'medium', 'high'].includes(body.effort) ? body.effort : 'low';
   const api = new Anthropic({ apiKey: key, timeout: (img ? 55 : 45) * 1000, maxRetries: 1 });
+  const chat = body.chat === true; // 수다 모드: 도구·검색 없이 짧게 (빠르게)
   const params = {
     model: MODEL,
-    max_tokens: 8000,
+    max_tokens: chat ? 400 : 8000,
     system: String(body.system || '').slice(0, 8000),
     output_config: { effort },
-    tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 3 }, ...extra],
+    tools: chat ? [] : [{ type: 'web_search_20250305', name: 'web_search', max_uses: 3 }, ...extra],
   };
+  if (chat) delete params.tools;
   let res;
   try {
     res = await api.beta.messages.create({ ...params, messages });
