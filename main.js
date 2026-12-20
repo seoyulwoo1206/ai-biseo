@@ -148,7 +148,7 @@ function summon() {
 function toggleHome() {
   if (!win || win.isDestroyed()) return;
   if (homeIn || !win.isVisible()) summon();
-  else win.webContents.send('home', { cmd: 'in' });
+  else win.webContents.send('home', { cmd: 'toggle' }); // 들어가는 중에 또 누르면 다시 나온다
 }
 ipcMain.handle('home:get', () => ({ enabled: homeMode() }));
 ipcMain.on('home:state', (_e, st) => {
@@ -3239,8 +3239,10 @@ async function homeSelfTest(wait, shotDir) {
     await wait(ms);
     await snap(name);
   }
-  await wait(1200);
-  console.log('SELFTEST home after go-in:', JSON.stringify(await st()));
+  // 켠 직후엔 3D 모델 준비로 화면이 바빠서 늦을 수 있다 → 들어갈 때까지 (최대 6초) 기다리며 걸린 시간도 적는다
+  const t0 = Date.now() - 1350;
+  for (let i = 0; i < 24 && !homeIn; i++) await wait(250);
+  console.log('SELFTEST home after go-in:', JSON.stringify(await st()), `${Date.now() - t0}ms`);
 
   // 2) 단축키 → 다시 나오기
   toggleHome();
@@ -3253,8 +3255,15 @@ async function homeSelfTest(wait, shotDir) {
 
   // 3) 한동안 안 쓰면 스스로 들어가기
   await js('window.__home.idle()');
-  await wait(3500);
-  console.log('SELFTEST home after idle:', JSON.stringify(await st()));
+  const trail = [];
+  for (let i = 0; i < 28 && !homeIn; i++) {
+    await wait(250); // 1초마다 살피고 + 들어가는 데 2초 남짓
+    const w = await js('window.__home.why()');
+    const last = trail[trail.length - 1];
+    if (!last || last.state !== w.state || w.idleMs < last.idleMs) trail.push({ t: i * 250, state: w.state, idleMs: w.idleMs });
+  }
+  if (!homeIn) console.log('SELFTEST home idle trail:', JSON.stringify(trail));
+  console.log('SELFTEST home after idle:', JSON.stringify(await st()), homeIn ? '' : JSON.stringify(await js('window.__home.why()')));
 
   // 4) 집에 있을 때 알림 → 창이 다시 뜨고 나와서 말풍선
   say({ title: '10분 뒤 영어 학원!', tone: 'alert', icon: '⏰' }, 10);
@@ -3271,6 +3280,16 @@ async function homeSelfTest(wait, shotDir) {
   ipcMain.emit('settings:toggle', {}, { key: 'homeMode', on: true });
   await wait(300);
   console.log('SELFTEST home re-enabled:', await js('window.__home.on()'));
+
+  // 6) 들어가는 중에 단축키를 또 누르면 마음 바꿔서 다시 나온다
+  await js('document.querySelector("#bubble .b-close")?.click()');
+  await wait(400);
+  toggleHome();
+  await wait(500);
+  const mid = await js('document.getElementById("stage").dataset.home');
+  toggleHome();
+  await wait(2500);
+  console.log('SELFTEST home change mind: mid', mid, '→', JSON.stringify(await st()));
 }
 
 async function daySelfTest(wait, shotDir) {

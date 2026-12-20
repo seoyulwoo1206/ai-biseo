@@ -303,8 +303,12 @@ function setSleeping(v) {
 
 window.__perfSleep = () => setSleeping(true); // 속도 재기(AI_PERFTEST)용
 
+// lastUsed: 캐릭터를 직접 쓴 때 (누르기·말 걸기·근처에서 커서 움직이기) → 집 모드는 이걸로 판단
+// (화면 어디서든 마우스만 움직여도 '쓰는 중'으로 치면, 컴퓨터를 쓰는 동안 집에 영영 안 들어간다)
+let lastUsed = performance.now();
+
 function activity() {
-  lastActive = performance.now();
+  lastActive = lastUsed = performance.now();
   if (sleeping) setSleeping(false);
 }
 
@@ -332,7 +336,11 @@ function onCursor(x, y, touch = false) {
 
   const t = performance.now();
   if (prevCursor && (prevCursor.x !== x || prevCursor.y !== y)) {
-    activity();
+    // 졸기는 화면 어디서든 움직이면 깨고, 집 모드 시계는 커서가 캐릭터 창 근처일 때만 돈다
+    lastActive = t;
+    if (sleeping) setSleeping(false);
+    const PAD = 40;
+    if (px > -PAD && py > -PAD && px < r.width + PAD && py < r.height + PAD) lastUsed = t;
     const dt = Math.max(1, t - prevCursor.t);
     const dx = x - prevCursor.x;
     const speed = Math.hypot(dx, y - prevCursor.y) / (dt / 1000);
@@ -822,7 +830,7 @@ function hideBubble() {
   bubble.classList.add('hidden');
   bubbleOpen = false;
   currentCard = null;
-  lastActive = performance.now();
+  lastActive = lastUsed = performance.now();
   setTimeout(updateShape, 250); // 사라지는 애니메이션이 끝난 뒤 잘라 낸다
 }
 // 짧은 말풍선은 누르면 닫고, 할 일·브리핑 같은 큰 카드는 안쪽을 눌러도 안 닫는다 (✕ 나 바깥 누르기로 닫기)
@@ -1106,7 +1114,7 @@ if (api.onHome) api.onHome(applyHome);
 setInterval(() => {
   if (!homeOn || !home.isOut() || dragging || bubbleOpen || ringTimer) return;
   if (document.querySelector('.t-menu, .t-addform')) return; // 할 일 고치는 중
-  if (performance.now() - lastActive > HOME_AFTER_MS) goHome();
+  if (performance.now() - lastUsed > HOME_AFTER_MS) goHome();
 }, 1000);
 
-window.__home = { home, goHome, comeOutNow, applyHome, on: () => homeOn, idle: () => (lastActive = -1e9) }; // 시험용
+window.__home = { home, goHome, comeOutNow, applyHome, on: () => homeOn, idle: () => (lastUsed = -1e9), why: () => ({ homeOn, state: home.state(), dragging, bubbleOpen, ring: !!ringTimer, menu: !!document.querySelector('.t-menu, .t-addform'), idleMs: Math.round(performance.now() - lastUsed) }) }; // 시험용
