@@ -13,6 +13,9 @@ import shared from '../../lib/shared.js';
 import agent from '../../lib/agent.js';
 import days from '../../lib/days.js';
 import chatLib from '../../lib/chat.js';
+import josaLib from '../../lib/josa.js';
+
+const { josa } = josaLib;
 
 /* global CHECKMATE_URL, CHECKMATE_KEY */
 
@@ -1021,10 +1024,10 @@ export function createAIBackend(host) {
       const w = await weather.get(placeConfig());
       if (when === 'tomorrow') {
         const d = w.tomorrow;
-        return { text: `내일 ${w.place}은 ${d.emoji} ${d.desc}, ${d.min}° ~ ${d.max}°야.`, sub: d.rain >= 50 ? `비 올 확률 ${d.rain}%, 우산 챙겨 ☂️` : `비 올 확률 ${d.rain}%` };
+        return { text: `내일 ${josa(w.place, '은', '는')} ${d.emoji} ${d.desc}, ${d.min}° ~ ${d.max}°야.`, sub: d.rain >= 50 ? `비 올 확률 ${d.rain}%, 우산 챙겨 ☂️` : `비 올 확률 ${d.rain}%` };
       }
       return {
-        text: `지금 ${w.place}은 ${w.now.emoji} ${w.now.desc}, ${w.now.temp}°야. (체감 ${w.now.feels}°)`,
+        text: `지금 ${josa(w.place, '은', '는')} ${w.now.emoji} ${w.now.desc}, ${w.now.temp}°야. (체감 ${w.now.feels}°)`,
         sub: [`오늘 ${w.today.min}° ~ ${w.today.max}° · 비 ${w.today.rain}%`, w.dust ? `미세먼지 ${w.dust.label} ${w.dust.emoji}` : '', weather.advice(w)].filter(Boolean).join('\n'),
       };
     } catch (e) {
@@ -1115,7 +1118,7 @@ export function createAIBackend(host) {
       return { text: '급식을 못 불러왔어 😢', sub: e.message };
     }
     const has = Object.keys(m);
-    if (!has.length) return { text: `${day}은 급식 정보가 없어`, sub: '주말·방학·재량휴업일일 수도 있어' };
+    if (!has.length) return { text: `${josa(day, '은', '는')} 급식 정보가 없어`, sub: '주말·방학·재량휴업일일 수도 있어' };
     const line = (k) => `${m[k].dishes.join(', ')}${m[k].kcal ? ` (${Math.round(m[k].kcal)}kcal)` : ''}`;
     if (meal !== 'all') {
       if (!m[meal]) return { text: `${day} ${MEAL_KO[meal]}은 급식이 없어`, sub: `있는 급식: ${has.map((k) => MEAL_KO[k]).join(', ')}` };
@@ -1135,7 +1138,7 @@ export function createAIBackend(host) {
     } catch (e) {
       return { text: '시간표를 못 불러왔어 😢', sub: e.message };
     }
-    if (!rows.length) return { text: `${day}은 시간표가 없어`, sub: '주말·방학·시험 기간이거나 학교가 나이스에 안 올렸을 수 있어' };
+    if (!rows.length) return { text: `${josa(day, '은', '는')} 시간표가 없어`, sub: '주말·방학·시험 기간이거나 학교가 나이스에 안 올렸을 수 있어' };
     const bell = bellOf();
     const at = (p) => {
       const b = bell.find((x) => x.period === p);
@@ -1147,7 +1150,7 @@ export function createAIBackend(host) {
     if (period) {
       const r = rows.find((x) => x.period === period);
       if (r && r.free) return { text: `${day} ${period}교시는 공강이야 ☕`, sub: at(period) ? `${at(period)}부터 쉬는 시간` : '' };
-      if (r) return { text: `${day} ${period}교시는 ${r.subject}야 📚`, sub: at(period) ? `${at(period)} 시작` : '' };
+      if (r) return { text: `${day} ${period}교시는 ${josa(r.subject, '이야', '야')} 📚`, sub: at(period) ? `${at(period)} 시작` : '' };
       return { text: `${day} ${period}교시는 없어`, sub: cut.trim() };
     }
     if (next && dayOffset === 0) {
@@ -1156,9 +1159,9 @@ export function createAIBackend(host) {
       const subj = (p) => rows.find((r) => r.period === p).subject;
       const cur = bell.find((b) => b.start <= now && now < b.end && has(b.period));
       const nxt = bell.find((b) => b.start > now && has(b.period));
-      if (cur && nxt) return { text: `지금은 ${cur.period}교시 ${subj(cur.period)}, 다음은 ${nxt.period}교시 ${subj(nxt.period)}야 📚`, sub: `${school.hm(nxt.start)} 시작` };
-      if (nxt) return { text: `다음 수업은 ${nxt.period}교시 ${subj(nxt.period)}야 📚`, sub: `${school.hm(nxt.start)} 시작 · ${nxt.start - now}분 남았어` };
-      if (cur) return { text: `지금 ${cur.period}교시 ${subj(cur.period)}가 마지막이야!`, sub: `${school.hm(cur.end)}에 끝나` };
+      if (cur && nxt) return { text: `지금은 ${cur.period}교시 ${subj(cur.period)}, 다음은 ${nxt.period}교시 ${josa(subj(nxt.period), '이야', '야')} 📚`, sub: `${school.hm(nxt.start)} 시작` };
+      if (nxt) return { text: `다음 수업은 ${nxt.period}교시 ${josa(subj(nxt.period), '이야', '야')} 📚`, sub: `${school.hm(nxt.start)} 시작 · ${nxt.start - now}분 남았어` };
+      if (cur) return { text: `지금 ${cur.period}교시 ${josa(subj(cur.period), '이', '가')} 마지막이야!`, sub: `${school.hm(cur.end)}에 끝나` };
       return { text: '오늘 수업은 다 끝났어! 🎉', sub: `오늘 ${last}교시까지 있었어` };
     }
     return {
