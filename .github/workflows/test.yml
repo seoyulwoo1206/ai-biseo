@@ -1,0 +1,21 @@
+name: 시험
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest # 매일 쓰는 게 윈도우 앱이라서
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: node node_modules/electron/install.js # npm 이 설치 스크립트를 막아도 Electron 이 깔리게
+      - run: npm test
+        env:
+          TEST_JOBS: 2

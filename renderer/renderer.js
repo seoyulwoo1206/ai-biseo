@@ -301,7 +301,6 @@ function setSleeping(v) {
   }
 }
 
-window.__perfSleep = () => setSleeping(true); // 속도 재기(AI_PERFTEST)용
 
 // lastUsed: 캐릭터를 직접 쓴 때 (누르기·말 걸기·근처에서 커서 움직이기) → 집 모드는 이걸로 판단
 // (화면 어디서든 마우스만 움직여도 '쓰는 중'으로 치면, 컴퓨터를 쓰는 동안 집에 영영 안 들어간다)
@@ -1116,5 +1115,3 @@ setInterval(() => {
   if (document.querySelector('.t-menu, .t-addform')) return; // 할 일 고치는 중
   if (performance.now() - lastUsed > HOME_AFTER_MS) goHome();
 }, 1000);
-
-window.__home = { home, goHome, comeOutNow, applyHome, on: () => homeOn, idle: () => (lastUsed = -1e9), why: () => ({ homeOn, state: home.state(), dragging, bubbleOpen, ring: !!ringTimer, menu: !!document.querySelector('.t-menu, .t-addform'), idleMs: Math.round(performance.now() - lastUsed) }) }; // 시험용

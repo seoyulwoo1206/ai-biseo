@@ -891,7 +891,7 @@ export function createCharacter3D(canvas) {
     requestAnimationFrame(tick);
   }
   function schedule(t) {
-    const fps = window.__noFpsCap ? 1000 : targetFps(t);
+    const fps = targetFps(t);
     if (fps >= 60) return frameSoon();
     const wait = Math.max(0, (lastDraw + 1 / fps - t) * 1000 - 6);
     sleepTimer = setTimeout(() => {
@@ -918,9 +918,8 @@ export function createCharacter3D(canvas) {
       return;
     }
     const t = now();
-    if (!window.__noFpsCap && t - lastDraw < 1 / targetFps(t) - 0.004) return schedule(t);
+    if (t - lastDraw < 1 / targetFps(t) - 0.004) return schedule(t);
     lastDraw = t;
-    window.__draws = (window.__draws || 0) + 1; // 속도 재기용 (그린 횟수)
     const dt = Math.min(t - last, 0.1);
     last = t;
 

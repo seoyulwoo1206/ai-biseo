@@ -891,6 +891,7 @@ export function createAIBackend(host) {
     if (mode === 'focus') say({ title: `${dur} 집중 시작!`, sub: '옆에서 조용히 응원할게', tone: 'happy', icon: '🔥', react: 'cheer' }, 5);
     else if (mode === 'timer') say({ title: `${dur} 타이머 시작!`, sub: '끝나면 알려줄게', tone: 'info', icon: '⏱️' }, 4);
     if (native && native.scheduleAlarm) native.scheduleAlarm('timer', Date.now() + seconds * 1000, mode === 'focus' ? '집중 끝! 🍅' : `${dur} 지났어! ⏰`);
+    if (!exactTold) tellExact(); // 타이머는 앱을 켤 때마다 한 번만
   }
   function stopTimer(announce) {
     const had = !!getTimer();
@@ -907,20 +908,45 @@ export function createAIBackend(host) {
     return Array.isArray(list) ? list : [];
   };
   const saveAlarms = (list) => saveConfig({ alarms: list.sort((a, b) => a.at - b.at) });
+  // 안드로이드: 앱이 꺼져 있어도 울리도록 폰 알람에도 맡겨 둔다
+  function giveToPhone(a) {
+    if (native && native.scheduleAlarm) native.scheduleAlarm(a.id, a.at, a.kind === 'alarm' ? (a.what ? `${a.what}!` : '알람 시간이야! ⏰') : a.what && a.what !== '말한 시간' ? `${a.what}!` : '말한 시간 됐어! 🔔');
+  }
+
+  // 안드로이드: '정확한 알람'이 꺼져 있으면 폰이 배터리를 아끼느라 몇 분에서 한 시간까지 늦게 울린다
+  const EXACT_URL = 'aibiseo:exact-alarm'; // 물어보기 창의 버튼에서 쓰는 앱 안 주소
+  const exactOff = () => !!(native && native.canExactAlarm && !native.canExactAlarm());
+  let exactAsk = false; // 이번 대답에 설정 열기 버튼을 붙일지
+  let exactTold = false;
+  function tellExact() {
+    if (!exactOff()) return;
+    exactAsk = true;
+    exactTold = true;
+    say(
+      {
+        title: '알람이 늦게 울릴 수 있어 ⏰',
+        sub: "폰이 자는 동안에도 딱 맞춰 울리려면 '알람 및 리마인더' 허락이 필요해. 설정을 열어서 AI 비서를 켜 줘!",
+        tone: 'alert',
+        icon: '🔓',
+        actions: [{ id: 'exact-alarm', label: '설정 열기' }, { id: 'dismiss', label: '나중에' }],
+      },
+      20,
+    );
+  }
+
   function addAlarm(at, what, kind) {
     const list = loadAlarms();
     const item = { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, at, what: what || '', kind };
     list.push(item);
     saveAlarms(list);
-    // 안드로이드: 앱이 꺼져 있어도 울리도록 폰 알람에도 맡겨 둔다
-    if (native && native.scheduleAlarm) native.scheduleAlarm(item.id, at, kind === 'alarm' ? (what ? `${what}!` : '알람 시간이야! ⏰') : what && what !== '말한 시간' ? `${what}!` : '말한 시간 됐어! 🔔');
+    giveToPhone(item);
+    tellExact();
     return item;
   }
-  function clearAlarms() {
-    const list = loadAlarms();
-    if (native && native.cancelAlarm) list.forEach((a) => native.cancelAlarm(a.id));
-    saveAlarms([]);
-    return list.length;
+  function removeAlarms(gone) {
+    if (native && native.cancelAlarm) gone.forEach((a) => native.cancelAlarm(a.id));
+    const ids = new Set(gone.map((a) => a.id));
+    saveAlarms(loadAlarms().filter((a) => !ids.has(a.id)));
   }
   function whenText(ms) {
     const d = new Date(ms);
@@ -956,6 +982,7 @@ export function createAIBackend(host) {
       else if (now - a.at < 10 * 60 * 1000) setTimeout(() => ringAlarm(a), 4000);
     }
     if (keep.length !== list.length) saveAlarms(keep);
+    keep.forEach(giveToPhone); // 예전 버전에서 맞춘 알람도 폰을 다시 켰을 때 살아나게 다시 맡긴다 (같은 알람이면 덮어쓴다)
   }
 
   function tickTimer() {
@@ -1585,6 +1612,8 @@ export function createAIBackend(host) {
         ai: true,
       };
     } catch (e) {
+      // AI 가 벌써 뭔가 했으면 '실패'로 넘기지 않는다 (넘기면 같은 부탁을 패턴이 한 번 더 해서 알람이 두 개가 된다)
+      if (acted.length) return { text: `여기까지 하고 연결이 끊겼어 😥`, sub: `${acted.slice(0, 5).join(' · ')}\n나머지는 다시 말해 줘`, ai: true };
       return { text: e.message === 'NO_KEY' ? 'AI 키가 없어. 설정 → AI 연결에서 넣어 줘.' : e.message, buttons: SEARCH_BUTTONS(question), failed: true };
     }
   }
@@ -1613,6 +1642,14 @@ export function createAIBackend(host) {
   });
 
   async function answer(input) {
+    exactAsk = false;
+    const r = await answerCore(input);
+    // 물어보기 창이 말풍선을 가리니까, 대답에도 설정 열기 버튼을 붙인다
+    if (!exactAsk) return r;
+    return { ...r, sub: `${r.sub ? r.sub + '\n' : ''}⚠️ '알람 및 리마인더'가 꺼져 있어서 늦게 울릴 수 있어`, buttons: [...(r.buttons || []), { label: '설정 열기', action: 'link', url: EXACT_URL }] };
+  }
+
+  async function answerCore(input) {
     {
       const chatted = await chatMode.turn(input);
       if (chatted) return chatted;
@@ -1687,9 +1724,17 @@ export function createAIBackend(host) {
         return { text: `알람 ${list.length}개 있어.`, sub: list.map((a) => `• ${whenText(a.at)}${a.what && a.what !== '말한 시간' ? ` — ${a.what}` : ''}`).join('\n') };
       }
       case 'alarm-clear': {
-        const n = clearAlarms();
-        return { text: n ? `알람 ${n}개 다 껐어.` : '꺼 둘 알람이 없어.' };
+        const list = loadAlarms();
+        if (!list.length) return { text: '꺼 둘 알람이 없어.' };
+        const pick = intent.pickAlarms(list, r);
+        if (pick.ask) return { text: pick.ask, sub: list.map((a) => `• ${whenText(a.at)}${a.what && a.what !== '말한 시간' ? ` — ${a.what}` : ''}`).join('\n') + '\n"7시 알람 꺼줘"나 "알람 다 꺼줘"처럼 말해 줘' };
+        removeAlarms(pick.hits);
+        if (pick.hits.length === 1) return { text: `${whenText(pick.hits[0].at)} 알람 껐어.` };
+        return { text: `알람 ${pick.hits.length}개${pick.hits.length === list.length ? ' 다' : ''} 껐어.` };
       }
+      case 'clarify': // 확실하지 않으면 아무것도 하지 않고 물어본다
+        react('nod');
+        return { text: r.text, sub: r.sub };
       case 'weather':
         react('lookAround');
         return weatherAnswer(r.when);
@@ -1710,7 +1755,7 @@ export function createAIBackend(host) {
         try {
           const row = await addTodoAndRefresh(g.title, g.goalId, r.dayOffset);
           react('happy');
-          const when = ['오늘', '내일', '모레'][r.dayOffset] || '';
+          const when = days.dayLabel(row.date);
           say(r.dayOffset === 0 ? summary() : await dayCard(row.date), 12);
           return { text: `"${row.title}" 추가했어! ✅`, sub: `${when} · ${row.goal} 목표에 넣었어` };
         } catch (e) {
@@ -1865,6 +1910,7 @@ export function createAIBackend(host) {
   function cardAction(id) {
     if (typeof id !== 'string') return;
     if (id.startsWith('brief:')) return briefDetail(id.slice(6));
+    if (id === 'exact-alarm') return native && native.openExactAlarmSettings && native.openExactAlarmSettings();
     if (id === 'guard:back') react('happy');
     if (id === 'guard:pause') guardPaused = Date.now() + 5 * 60 * 1000;
     if (id.startsWith('snooze:')) {
@@ -1932,6 +1978,7 @@ export function createAIBackend(host) {
         },
         voice: () => {},
         link: (url) => {
+          if (url === EXACT_URL) return cardAction('exact-alarm');
           if (typeof url === 'string' && /^https?:\/\//.test(url)) openUrl(url);
         },
         close: () => closeSheet('ask'),

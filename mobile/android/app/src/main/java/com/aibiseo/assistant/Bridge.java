@@ -1,11 +1,13 @@
 package com.aibiseo.assistant;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
+import android.os.Build;
 import android.provider.Settings;
 import android.speech.tts.TextToSpeech;
 import android.webkit.JavascriptInterface;
@@ -82,6 +84,25 @@ final class Bridge {
     @JavascriptInterface
     public void cancelAlarm(String id) {
         AlarmReceiver.cancel(ctx, id);
+    }
+
+    /** 정확한 알람을 허락했는지 (안드로이드 14부터는 처음에 꺼져 있다) */
+    @JavascriptInterface
+    public boolean canExactAlarm() {
+        return AlarmReceiver.canExact(ctx);
+    }
+
+    /** '알람 및 리마인더' 설정 화면 열기 */
+    @JavascriptInterface
+    public void openExactAlarmSettings() {
+        if (Build.VERSION.SDK_INT < 31) return;
+        Intent i = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:" + ctx.getPackageName()));
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            ctx.startActivity(i);
+        } catch (ActivityNotFoundException e) {
+            ctx.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.getPackageName())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        }
     }
 
     // ---------- 열기 ----------

@@ -61,10 +61,14 @@
                 android:value="화면 위에 떠 있는 캐릭터 비서 (다른 앱 위 표시)" />
         </service>
 
-        <receiver android:name=".AlarmReceiver" android:exported="false" />
+        <!-- directBootAware: 폰을 켜고 잠금을 풀기 전에도 알람이 울리게 -->
+        <receiver android:name=".AlarmReceiver" android:exported="false" android:directBootAware="true" />
 
-        <receiver android:name=".BootReceiver" android:exported="true">
+        <receiver android:name=".BootReceiver" android:exported="true" android:directBootAware="true">
             <intent-filter>
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>

@@ -202,11 +202,15 @@ module.exports = async (req, res) => {
 
   const body = await L.readBody(req);
   const batch = Array.isArray(body) ? body : [body];
-  let userCache = null;
-  const channel = async () => {
-    if (!userCache) userCache = (await L.sbUser(tok.sa)) || {};
-    return userCache.user_metadata && userCache.user_metadata.aibiseo_channel;
-  };
+  // 옛 연결인지 부탁마다 확인한다: 연결할 때의 채널과 지금 채널이 다르면 PC 부탁도 할 일도 전부 거절
+  let user;
+  try {
+    user = await L.sbUser(tok.sa);
+  } catch {
+    return L.json(res, 503, { jsonrpc: '2.0', id: null, error: { code: -32002, message: 'checkmate is not reachable, try again later' } });
+  }
+  if (!L.sameLink(tok.link, user)) return unauthorized(res, base, 'connection was reset, please reconnect');
+  const channel = L.channelOf(user);
   let clientName = tok.n || '원격 AI';
 
   const handle = async (msg) => {
@@ -236,25 +240,23 @@ module.exports = async (req, res) => {
         const err = (m) => ok({ content: [{ type: 'text', text: m }], isError: true });
         try {
           if (name === 'get_today') {
-            const pc = await L.askPc(await channel(), 'get_today', {}, clientName, 4000);
+            const pc = await L.askPc(channel, 'get_today', {}, clientName, 4000);
             if (pc && pc.ok) return text({ pc_assistant: 'online', ...pc.result });
             const t = await today(tok.sa, tok.uid);
             return text({ pc_assistant: 'offline — focus timers, reminders and messages need the PC assistant on', ...t });
           }
           if (name === 'add_todo') {
             const r = await addTodo(tok.sa, tok.uid, args);
-            L.askPc(await channel(), 'refresh', {}, clientName, 2500); // PC 가 켜져 있으면 바로 다시 읽게 (기다리지 않음)
+            L.askPc(channel, 'refresh', {}, clientName, 2500); // PC 가 켜져 있으면 바로 다시 읽게 (기다리지 않음)
             return text(r);
           }
           if (name === 'update_todo') {
             const r = await updateTodo(tok.sa, tok.uid, args);
-            L.askPc(await channel(), 'refresh', {}, clientName, 2500);
+            L.askPc(channel, 'refresh', {}, clientName, 2500);
             return text(r);
           }
           if (PC_TOOLS.has(name)) {
-            const ch = await channel();
-            if (!ch) return err(PC_OFF);
-            const r = await L.askPc(ch, name, args, clientName);
+            const r = await L.askPc(channel, name, args, clientName);
             if (r.offline) return err(PC_OFF);
             return r.ok ? text(r.result) : err(r.error || 'PC 비서가 거절했어요');
           }

@@ -96,8 +96,42 @@ async function sbAuth(grant, body) {
 
 async function sbUser(access) {
   const r = await fetch(`${SB.url}/auth/v1/user`, { headers: { apikey: SB.key, authorization: `Bearer ${access}` } });
-  if (!r.ok) return null;
-  return r.json();
+  if (r.ok) return r.json();
+  if (r.status >= 500 || r.status === 429) throw new Error(`checkmate ${r.status}`); // 잠깐 아픈 것과 로그인이 끝난 것을 구별한다
+  return null;
+}
+
+// ---------- 원격 연결 표시 ----------
+// 연결할 때의 채널을 표시(지문)로 토큰에 넣어 두고, 쓸 때마다 지금 채널과 비교한다.
+// PC 에서 "원격 연결 끊고 새로 만들기"를 누르면 채널이 바뀌어서 옛 토큰은 전부 안 맞게 된다.
+const CHANNEL = /^[0-9a-f]{32}$/;
+const channelOf = (user) => {
+  const c = user && user.user_metadata && user.user_metadata.aibiseo_channel;
+  return typeof c === 'string' && CHANNEL.test(c) ? c : null;
+};
+const linkOf = (channel) => crypto.createHash('sha256').update(`aibiseo-link:${channel}`).digest('base64url');
+const sameLink = (link, user) => {
+  const c = channelOf(user);
+  return !!link && !!c && link === linkOf(c);
+};
+
+// 아직 채널이 없는 계정(PC 를 한 번도 안 켬)이면 만들어 둔다. PC 는 이미 있는 이름을 그대로 쓴다.
+async function ensureChannel(access, user) {
+  const now = channelOf(user);
+  if (now) return now;
+  const name = crypto.randomBytes(16).toString('hex');
+  const r = await fetch(`${SB.url}/auth/v1/user`, {
+    method: 'PUT',
+    headers: { apikey: SB.key, authorization: `Bearer ${access}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ data: { aibiseo_channel: name } }),
+  });
+  if (!r.ok) throw new Error(`checkmate ${r.status}`);
+  return name;
+}
+
+// 이 원격 연결의 로그인만 끝낸다. scope=local 을 빼면 체크메이트 앱까지 모두 로그아웃되니 꼭 있어야 한다.
+async function sbSignOutThis(access) {
+  await fetch(`${SB.url}/auth/v1/logout?scope=local`, { method: 'POST', headers: { apikey: SB.key, authorization: `Bearer ${access}` } });
 }
 
 // PostgREST: 그 사람 토큰으로 → 체크메이트 보안 규칙(RLS) 그대로 자기 것만
@@ -165,4 +199,4 @@ function askPc(channel, name, args, client, timeoutMs = 7000) {
   });
 }
 
-module.exports = { SB, seal, open, baseUrl, readBody, json, cors, sbAuth, sbUser, sbRest, kstDate, kstNowText, askPc };
+module.exports = { SB, seal, open, baseUrl, readBody, json, cors, sbAuth, sbUser, sbRest, channelOf, linkOf, sameLink, ensureChannel, sbSignOutThis, kstDate, kstNowText, askPc };
