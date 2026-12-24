@@ -101,7 +101,13 @@ if (source.startsWith('// @standalone')) {
   T.shortcuts = new Map();
   function TestWindow(opts = {}) {
     const main = opts.transparent && opts.alwaysOnTop && opts.skipTaskbar && opts.width === 320;
-    if (!main) return new real.BrowserWindow(opts);
+    if (!main) {
+      // 설정 창은 초점을 잃으면 닫힌다. 같이 도는 다른 시험 창이 초점을 가져가도 안 닫히게
+      const p = new real.BrowserWindow(opts);
+      const on = p.on.bind(p);
+      p.on = (ev, fn) => (ev === 'blur' ? p : on(ev, fn));
+      return p;
+    }
     const w = new real.BrowserWindow({ ...opts, x: -4000, y: 0 });
     const open = w.loadFile.bind(w);
     w.loadFile = () => open(patchedPage());

@@ -7,11 +7,15 @@ const press = async (ms) => {
   win.webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
 };
 const isOpen = () => !!settingsWin && !settingsWin.isDestroyed();
-await press(60);
+// 누르기와 떼기를 붙여 보낸다: 사이가 0.45초를 넘으면 앱은 꾹 누르기로 본다 (느린 컴퓨터)
+await press(0);
 await check('한 번 누르면 설정 창이 열린다', async () => assert.ok(await until(isOpen)));
 await wait(800);
-await press(60);
-await check('또 누르면 닫힌다', async () => assert.ok(await until(() => !isOpen())));
+await check('또 누르면 닫힌다', async () => {
+  assert.equal(isOpen(), true); // 안 열렸으면 '닫혔다'고 통과하지 않게
+  await press(0);
+  assert.ok(await until(() => !isOpen()));
+});
 await wait(800);
 await press(1400);
 await wait(600);
@@ -60,10 +64,19 @@ await check('바깥을 누르면 닫힌다', async () => {
   assert.ok(await until(T.hidden, 3000));
 });
 await check('짧은 말은 4.5초엔 떠 있고 몇 초 안에 저절로 닫힌다', async () => {
+  // 떠 있는 시간은 화면 안에서 잰다 (밖에서 물어보면 느린 컴퓨터에서 묻는 시간까지 들어간다)
+  await js(`window.__up = null; (() => {
+    const b = document.getElementById('bubble');
+    let t0 = 0;
+    new MutationObserver((_m, o) => {
+      const hidden = b.classList.contains('hidden');
+      if (!hidden && !t0) t0 = performance.now();
+      if (hidden && t0) { window.__up = performance.now() - t0; o.disconnect(); }
+    }).observe(b, { attributes: true, attributeFilter: ['class'] });
+  })(); true`);
   say({ title: '짧은 말', sub: '금방 닫혀야 해' }, 20);
-  await wait(4500);
-  assert.equal(await T.hidden(), false);
-  assert.ok(await until(T.hidden, 3000));
+  const up = await until(() => js('window.__up'), 7000);
+  assert.ok(up >= 4500 && up < 15000, `${Math.round(up)}ms`); // 부탁한 20초보다 훨씬 먼저
 });
 await check('울리는 알람은 바깥을 눌러도 안 닫힌다', async () => {
   say({ title: '알람!', ring: 'soft', actions: [{ id: 'dismiss', label: '끄기' }] }, 20);

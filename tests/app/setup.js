@@ -20,6 +20,14 @@ async function __ready() {
   win.removeAllListeners('blur');
   T.blur = () => blur.forEach((f) => f());
   await wait(1500);
+  // 처음 3D 를 그리느라 화면이 멈칫하는 동안에는 시작하지 않는다: 빨리 대답하는 게 다섯 번 이어질 때까지 (느린 컴퓨터는 길어야 60초)
+  let calm = 0;
+  await until(async () => {
+    const t0 = Date.now();
+    await js('1');
+    calm = Date.now() - t0 < 100 ? calm + 1 : 0;
+    return calm >= 5;
+  }, 20000, 100);
 }
 T.hidden = () => js('document.getElementById("bubble").classList.contains("hidden")');
 T.close = async () => {
