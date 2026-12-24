@@ -121,6 +121,7 @@ if (source.startsWith('// @standalone')) {
 
   // 앱 파일은 디스크에서 그대로 읽고, 시험에 필요한 창구만 읽는 순간에 끼워 넣는다 (파일은 안 바뀐다)
   const patch = (text, from, to, file) => {
+    text = text.replaceAll('\r\n', '\n'); // GitHub 의 윈도우는 받을 때 줄 끝을 바꾼다
     if (text.split(from).length !== 2) throw new Error(`${file} 에서 시험이 붙을 자리를 못 찾았어: ${from}`);
     return text.replace(from, () => to);
   };
