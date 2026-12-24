@@ -14,7 +14,8 @@ await check('밖에서 부탁하면 캐릭터가 말하고, 누가 부탁했는�
   assert.ok(await until(() => js('(() => { const t = document.getElementById("bubble").innerText; return /원격 시험이야/.test(t) && /ChatGPT/.test(t); })()'), 4000));
 });
 await check('집중을 켜고 끈다', async () => {
-  await server.mcp(t1.access_token, 'start_focus', { minutes: 20 });
+  const r = await server.mcp(t1.access_token, 'start_focus', { minutes: 20 });
+  assert.equal(r.isError, false, r.text);
   assert.equal(timerState().total, 1200);
   await server.mcp(t1.access_token, 'stop_timer');
   assert.equal(timerState(), null);

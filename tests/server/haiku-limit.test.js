@@ -110,7 +110,7 @@ test('인터넷 주소나 문서를 끼워 넣어 크기를 속일 수 없다', 
 
 test('평소 크기의 질문·사진·도구 결과는 그대로 간다', async () => {
   const r = await ask({ question: '이 사진 뭐야', image: { mime: 'image/png', data: 'a'.repeat(3 * 1024 * 1024) }, system: '가'.repeat(8000) });
-  assert.equal(r.text, '가짜 대답');
+  assert.equal(r.text, '가짜 대답', JSON.stringify(r));
   assert.equal(claude.calls[0].model, 'claude-haiku-5-5');
 });
 

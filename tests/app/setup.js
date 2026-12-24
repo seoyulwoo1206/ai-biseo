@@ -1,6 +1,8 @@
 // main.js 바로 뒤에 붙는다. 앱 안쪽 이름(win, say, answer …)을 그대로 쓸 수 있다.
 T.win = () => win;
 ensureAutoStart = () => {}; // 시험이 '컴퓨터 켤 때 자동 실행'을 등록하지 않게
+// 15초 동안 안 쓰면 집에 들어가서 창이 숨는다. 느린 컴퓨터에서는 시험 중간에 들어가 버리니까 집 모드 시험에서만 켠다
+if (T.name !== 'home') saveConfig({ homeMode: false });
 startRemote = () => {}; // 원격 연결은 remote 시험에서만
 tickBrief = async () => {}; // 켜고 나서 저절로 뜨는 브리핑이 시험 화면을 덮지 않게
 ipcMain.on('drag-start', () => clearInterval(dragTimer)); // 진짜 마우스를 따라가지 않게

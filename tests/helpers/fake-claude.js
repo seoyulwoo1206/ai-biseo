@@ -16,6 +16,7 @@ async function start(reply = () => [{ type: 'text', text: '가짜 대답' }]) {
       res.end(JSON.stringify({ id: 'm', type: 'message', role: 'assistant', model: body.model, content, stop_reason: content.some((c) => c.type === 'tool_use') ? 'tool_use' : 'end_turn', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } }));
     });
   });
+  srv.keepAliveTimeout = 120000; // 느린 컴퓨터에서 쓰던 연결이 중간에 끊기지 않게
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   return { url: `http://127.0.0.1:${srv.address().port}`, calls, close: () => new Promise((r) => (srv.closeAllConnections(), srv.close(r))) };
 }

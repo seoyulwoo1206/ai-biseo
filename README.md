@@ -184,6 +184,7 @@ mobile/android/    안드로이드 앱 (자바): 화면, 떠 있는 캐릭터, �
 ```bash
 npm test            # 전부 (하나라도 틀리면 실패로 끝나요. 몇 분 걸리고, 화면에 창이 잠깐씩 떠요)
 npm run test:fast   # 화면이 필요 없는 것만 (몇 초)
+npm run test:app    # 진짜 앱을 띄우는 것만
 ```
 
 - `tests/unit` 말 알아듣기·AI 규칙·수다·폰 두뇌, `tests/server` 원격 연결·공용 Haiku 서버, `tests/app` 진짜 앱을 띄워서 하는 시험.

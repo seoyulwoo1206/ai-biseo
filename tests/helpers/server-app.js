@@ -30,7 +30,10 @@ async function start(checkmate, { realPc = false } = {}) {
 
   // PC 비서: 지금 듣고 있는 채널로 온 부탁만 받는다
   const pc = { channel: null, calls: [] };
-  if (!realPc) L.askPc = async (channel, name, args, client) => {
+  // 진짜 서버는 PC 대답을 7초까지만 기다린다. 느린 컴퓨터에서 시험할 때는 더 기다린다 (일부러 짧게 준 것은 그대로)
+  const askPc = L.askPc;
+  if (realPc) L.askPc = (channel, name, args, client, ms = 7000) => askPc(channel, name, args, client, ms >= 2500 ? 40000 : ms);
+  else L.askPc = async (channel, name, args, client) => {
     if (!channel || channel !== pc.channel) return { offline: true };
     pc.calls.push({ name, args, client });
     return { ok: true, result: { done: name } };
@@ -48,6 +51,7 @@ async function start(checkmate, { realPc = false } = {}) {
     res.statusCode = 404;
     res.end();
   });
+  srv.keepAliveTimeout = 120000; // 느린 컴퓨터에서 쓰던 연결이 중간에 끊기지 않게
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${srv.address().port}`;
 

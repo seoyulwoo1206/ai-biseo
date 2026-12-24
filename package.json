@@ -5,8 +5,9 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node --test \"tests/unit/*.test.js\" \"tests/server/*.test.js\" \"tests/app/*.test.js\"",
+    "test": "npm run -s test:fast && npm run -s test:app",
     "test:fast": "node --test \"tests/unit/*.test.js\" \"tests/server/*.test.js\"",
+    "test:app": "node --test \"tests/app/*.test.js\"",
     "mobile:build": "node mobile/build.mjs",
     "mobile:serve": "node mobile/build.mjs && node mobile/serve.mjs",
     "android": "powershell -ExecutionPolicy Bypass -File mobile/build-android.ps1",

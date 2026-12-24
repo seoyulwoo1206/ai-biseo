@@ -114,6 +114,7 @@ async function start() {
     });
   });
   const live2 = realtime.attach(srv);
+  srv.keepAliveTimeout = 120000; // 느린 컴퓨터에서 쓰던 연결이 중간에 끊기지 않게
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   return {
     realtime: live2,

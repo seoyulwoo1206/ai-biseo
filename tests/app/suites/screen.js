@@ -24,6 +24,7 @@ await check('전체 화면을 원본 크기로 찍고, AI 에게는 줄여 보�
 });
 // 영역 고르기를 시작하고 창이 뜰 때까지. 창이 안 뜨면 왜 그런지 (찍기가 안 끝났는지, 벌써 닫혔는지) 알려 준다
 let result;
+// 버튼은 setTimeout 으로 누른다: 누르면 창이 바로 닫혀서, 느린 컴퓨터에서는 executeJavaScript 의 대답이 영영 안 온다
 const snip = async () => {
   const before = screenshot._snipWindow();
   const t0 = Date.now();
@@ -50,7 +51,7 @@ await check('마우스로 끌면 확인 버튼이 뜨고, ✅ 를 눌러야 잘�
   await wait(400);
   assert.equal(await tools(w), true);
   assert.equal(done, false);
-  await w.webContents.executeJavaScript("document.getElementById('ok').click(); true");
+  await w.webContents.executeJavaScript("setTimeout(() => document.getElementById('ok').click(), 0); true");
   near((await p).native.getSize(), 300, 150);
 });
 await check('손가락으로 끌고 확인 버튼을 눌러도 된다', async () => {
@@ -72,11 +73,11 @@ await check('손가락으로 끌고 확인 버튼을 눌러도 된다', async ()
   near((await p).native.getSize(), 400, 200);
 });
 await check('✕ 와 Esc 는 취소, 🖥️ 는 화면 전체', async () => {
-  await (await snip()).webContents.executeJavaScript("document.getElementById('cancel').click(); true");
+  await (await snip()).webContents.executeJavaScript("setTimeout(() => document.getElementById('cancel').click(), 0); true");
   assert.equal(await result, null);
   (await snip()).webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
   assert.equal(await result, null);
-  await (await snip()).webContents.executeJavaScript("document.getElementById('whole').click(); true");
+  await (await snip()).webContents.executeJavaScript("setTimeout(() => document.getElementById('whole').click(), 0); true");
   near((await result).native.getSize(), disp.size.width, disp.size.height);
 });
 await check('AI 가 없으면 연결하라고 안내한다', async () => assert.match((await screenAnswer({ mode: 'solve', kind: 'full' })).text, /AI|연결/));

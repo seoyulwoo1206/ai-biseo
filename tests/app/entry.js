@@ -25,6 +25,7 @@ app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 
 function out(o) {
+  o.at = Math.round(process.uptime());
   fs.writeSync(1, `@@TEST ${JSON.stringify(o)}\n`);
 }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -151,7 +152,7 @@ if (source.startsWith('// @standalone')) {
   Module.prototype._compile = function (content, file, ...rest) {
     if (path.resolve(file) !== MAIN) return compile.call(this, content, file, ...rest);
     content = patch(content, "const CHAR_DIR = path.join(__dirname, 'characters');", 'const CHAR_DIR = global.__T.path.join(global.__T.TMP, "characters");', 'main.js');
-    const tail = `\n;(() => { const T = global.__T; const { assert, wait, check, until, js } = T;\n${setup}\n;(async () => { await __ready();\n${source}\n})().then(() => global.__finish(), global.__finish); })();`;
+    const tail = `\n;(() => { const T = global.__T; const { assert, wait, check, until, js } = T;\nT.name = ${JSON.stringify(name)};\n${setup}\n;(async () => { await __ready();\n${source}\n})().then(() => global.__finish(), global.__finish); })();`;
     return compile.call(this, content + tail, file, ...rest);
   };
   cm.catch(finish);
