@@ -16,7 +16,7 @@ function bundle() {
   return code;
 }
 
-function start({ checkmateUrl = 'http://127.0.0.1:1', claudeUrl = null, native = null, config = {} } = {}) {
+function start({ checkmateUrl = 'http://127.0.0.1:1', claudeUrl = null, native = null, config = {}, hidden = false } = {}) {
   const store = new Map([['aibiseo.config', JSON.stringify(config)]]);
   if (claudeUrl) store.set('aibiseo.key.claude', JSON.stringify('sk-ant-fake-for-tests'));
   const localStorage = {
@@ -35,7 +35,7 @@ function start({ checkmateUrl = 'http://127.0.0.1:1', claudeUrl = null, native =
     localStorage, __TEST_CHECKMATE_URL: checkmateUrl,
     navigator: { userAgent: 'test', onLine: true },
     location: { href: 'http://localhost/', protocol: 'http:', hostname: 'localhost', search: '', hash: '' },
-    document: { hidden: false, visibilityState: 'visible', addEventListener() {}, removeEventListener() {} },
+    document: { hidden, visibilityState: hidden ? 'hidden' : 'visible', addEventListener() {}, removeEventListener() {} },
     addEventListener() {}, removeEventListener() {}, open() {},
     // 이 컴퓨터 밖으로는 절대 안 나간다
     fetch: (u, o) => {

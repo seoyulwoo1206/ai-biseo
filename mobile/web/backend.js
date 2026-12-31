@@ -536,8 +536,8 @@ export function createAIBackend(host) {
   function say(msg, seconds = 8) {
     const card = typeof msg === 'string' ? { title: msg } : msg;
     emit('say', { card, seconds });
-    // 알림 카드는 화면을 안 보고 있을 때 폰 알림으로도
-    if (card.tone === 'alert' && (document.hidden || host.kind === 'android-overlay')) {
+    // 알림 카드는 화면을 안 보고 있을 때 폰 알림으로도 (폰이 직접 울리는 알람은 폰이 이미 알림을 띄웠다)
+    if (card.tone === 'alert' && !card.byPhone && (document.hidden || host.kind === 'android-overlay')) {
       notify(card.title || '', card.sub || '');
     }
   }
@@ -916,6 +916,9 @@ export function createAIBackend(host) {
   // 안드로이드: '정확한 알람'이 꺼져 있으면 폰이 배터리를 아끼느라 몇 분에서 한 시간까지 늦게 울린다
   const EXACT_URL = 'aibiseo:exact-alarm'; // 물어보기 창의 버튼에서 쓰는 앱 안 주소
   const exactOff = () => !!(native && native.canExactAlarm && !native.canExactAlarm());
+  // 폰이 알람 소리를 직접 내는지 (AlarmService: 무음이어도 울린다). 그러면 앱 화면은 소리를 또 내지 않는다
+  const phoneRings = () => !!(native && native.stopRinging) && !exactOff();
+  const offButton = () => (phoneRings() ? [{ id: 'dismiss', label: '끄기' }] : undefined);
   let exactAsk = false; // 이번 대답에 설정 열기 버튼을 붙일지
   let exactTold = false;
   function tellExact() {
@@ -964,7 +967,8 @@ export function createAIBackend(host) {
         sub: a.kind === 'alarm' ? whenText(a.at).replace(/^오늘 /, '') + ' 알람' : '아까 알려 달라고 했던 거야',
         tone: 'alert',
         icon: a.kind === 'alarm' ? '⏰' : '🔔',
-        ring: a.kind === 'alarm' ? 'loud' : 'soft',
+        byPhone: phoneRings(),
+        ring: phoneRings() ? undefined : a.kind === 'alarm' ? 'loud' : 'soft',
         actions: [
           { id: `snooze:${a.what || ''}`, label: '😴 5분 뒤' },
           { id: 'dismiss', label: '끄기' },
@@ -993,12 +997,12 @@ export function createAIBackend(host) {
       if (timer.mode === 'focus') {
         setTimeout(() => grow([['focus', String(timer.endsAt)]]), 1500);
         const breakMin = breakMinutesFor(timer.total);
-        say({ title: '집중 끝! 수고했어 🎉', sub: `${breakMin}분 쉬자. 물도 한 잔 마시고!`, tone: 'happy', icon: '🍅', react: 'dance' }, 15);
+        say({ title: '집중 끝! 수고했어 🎉', sub: `${breakMin}분 쉬자. 물도 한 잔 마시고!`, tone: 'happy', icon: '🍅', react: 'dance', actions: offButton() }, 15);
         setTimer({ mode: 'break', total: breakMin * 60, endsAt: now + breakMin * 60 * 1000 });
       } else if (timer.mode === 'break') {
         say({ title: '쉬는 시간 끝!', sub: `다시 집중해 볼까? "집중 시작"이라고 하면 ${focusMinutes()}분`, tone: 'alert', icon: '🔥' }, 15);
       } else {
-        say({ title: `${intent.formatDuration(timer.total)} 지났어!`, sub: '타이머 끝 ⏰', tone: 'alert', icon: '⏰' }, 20);
+        say({ title: `${intent.formatDuration(timer.total)} 지났어!`, sub: '타이머 끝 ⏰', tone: 'alert', icon: '⏰', byPhone: phoneRings(), actions: offButton() }, 20);
       }
       pushSettings();
     }
@@ -1854,6 +1858,8 @@ export function createAIBackend(host) {
             '• 12*34 계산',
           ].join('\n'),
         };
+      case 'study-report':
+        return { text: '집중한 기록은 컴퓨터 비서만 모아 두고 있어 📊', sub: '컴퓨터에서 "이번 주 공부 얼마나 했어"라고 물어봐 줘!' };
       default: {
         const viaAI = await askAI(r.query);
         if (viaAI) return viaAI;
@@ -1909,6 +1915,7 @@ export function createAIBackend(host) {
 
   function cardAction(id) {
     if (typeof id !== 'string') return;
+    if (native && native.stopRinging) native.stopRinging(); // 폰이 울리고 있던 알람 소리도 같이 멈춘다
     if (id.startsWith('brief:')) return briefDetail(id.slice(6));
     if (id === 'exact-alarm') return native && native.openExactAlarmSettings && native.openExactAlarmSettings();
     if (id === 'guard:back') react('happy');

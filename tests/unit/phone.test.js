@@ -101,3 +101,52 @@ test('앱을 켜면 남은 알람을 폰에 다시 맡긴다', async () => {
   assert.deepEqual(given, ['next']);
   assert.deepEqual(p.config().alarms.map((a) => a.id), ['next']);
 });
+
+test('공부 기록을 물으면 "undefined" 가 아니라 폰에는 기록이 없다고 말한다', async () => {
+  noAI();
+  for (const q of ['이번 주 공부 얼마나 했어', '지난주 집중 기록 보여줘']) {
+    const r = await p.ai.answer(q);
+    assert.doesNotMatch(JSON.stringify(r), /undefined/, q);
+    assert.match(r.text, /컴퓨터/, q);
+    assert.equal(r.buttons, undefined, q);
+  }
+});
+test('알람 카드의 끄기나 5분 뒤를 누르면 폰이 울리던 소리도 멈춘다', () => {
+  let stopped = 0;
+  noAI({ scheduleAlarm() {}, cancelAlarm() {}, canExactAlarm: () => true, stopRinging: () => (stopped += 1) });
+  p.main.cardAction('dismiss');
+  p.main.cardAction('snooze:물 마시기');
+  assert.equal(stopped, 2);
+  assert.equal(p.config().alarms.length, 1);
+});
+test('폰이 직접 울리면 앱 카드는 소리를 또 내지 않는다 (정확한 알람이 꺼져 있거나 웹이면 앱이 낸다)', async () => {
+  const cases = [
+    [{ scheduleAlarm() {}, cancelAlarm() {}, canExactAlarm: () => true, stopRinging() {} }, false],
+    [{ scheduleAlarm() {}, cancelAlarm() {}, canExactAlarm: () => false, stopRinging() {} }, true],
+    [null, true],
+  ];
+  for (const [native, appRings] of cases) {
+    noAI(native, { alarms: [{ id: 'a', at: Date.now() - 1000, what: '물 마시기', kind: 'alarm' }] });
+    p.ai.start();
+    const until = Date.now() + 7000;
+    let card;
+    while (!(card = p.cards.find((c) => /물 마시기/.test(c.title || ''))) && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
+    p.stop();
+    assert.ok(card, '알람 카드가 안 떴다');
+    assert.equal(!!card.ring, appRings);
+    assert.ok(card.actions.some((a) => a.id === 'dismiss'));
+  }
+});
+test('앱이 뒤에 있을 때 알람 알림은 하나만 뜬다: 폰이 울리면 앱은 알림을 또 안 띄운다', async () => {
+  for (const [exact, want] of [[true, 0], [false, 1]]) {
+    const shown = [];
+    const native = { scheduleAlarm() {}, cancelAlarm() {}, canExactAlarm: () => exact, stopRinging() {}, notify: (t) => shown.push(t) };
+    p = phone.start({ native, hidden: true, config: { alarms: [{ id: 'a', at: Date.now() - 1000, what: '물 마시기', kind: 'alarm' }] } });
+    p.ai.start();
+    const until = Date.now() + 7000;
+    while (!p.cards.some((c) => /물 마시기/.test(c.title || '')) && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
+    p.stop();
+    assert.ok(p.cards.some((c) => /물 마시기/.test(c.title || '')), '알람 카드가 안 떴다');
+    assert.equal(shown.filter((t) => /물 마시기/.test(t)).length, want);
+  }
+});

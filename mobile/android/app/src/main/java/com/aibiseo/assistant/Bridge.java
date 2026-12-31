@@ -86,6 +86,12 @@ final class Bridge {
         AlarmReceiver.cancel(ctx, id);
     }
 
+    /** 울리고 있는 알람 소리 멈추기 (앱 카드의 끄기·5분 뒤) */
+    @JavascriptInterface
+    public void stopRinging() {
+        AlarmService.stop(ctx);
+    }
+
     /** 정확한 알람을 허락했는지 (안드로이드 14부터는 처음에 꺼져 있다) */
     @JavascriptInterface
     public boolean canExactAlarm() {

@@ -23,7 +23,9 @@ public class AlarmReceiver extends BroadcastReceiver {
         String action = intent.getAction();
         if (action != null && action.startsWith("alarm:")) store(ctx).edit().remove(action.substring(6)).apply();
         String title = intent.getStringExtra("title");
-        Notifier.show(ctx, Notifier.CH_ALARM, intent.getIntExtra("code", 1), title == null ? "알람 시간이야! ⏰" : title, "AI 비서가 알려 줘요");
+        if (title == null) title = "알람 시간이야! ⏰";
+        int code = intent.getIntExtra("code", 1);
+        if (!AlarmService.start(ctx, code, title)) Notifier.show(ctx, Notifier.CH_ALARM, code, title, "AI 비서가 알려 줘요");
     }
 
     private static PendingIntent pending(Context ctx, String id, String title) {

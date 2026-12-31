@@ -79,6 +79,7 @@ public class MainActivity extends Activity implements Bridge.Voice {
         super.onResume();
         visible = true;
         OverlayService.setHidden(true);
+        AlarmService.stop(this); // 알람 알림을 눌러서 들어왔으면 소리를 멈춘다
         // '다른 앱 위에 표시'를 허락하고 돌아왔으면 바로 띄운다
         if (Prefs.overlayWanted(this) && Settings.canDrawOverlays(this) && !OverlayService.running) {
             OverlayService.start(this);
